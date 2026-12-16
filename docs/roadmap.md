@@ -9,13 +9,16 @@
 - [x] Simulador com terreno sintético (imagens e CSV) e testes automáticos
 - [x] DLL: ponte Luau, cálculo em thread própria, painel ImGui com sliders, planta e perfil, teclas
 - [x] Script Luau: amostragem por tick, estacas 3D, gauge de corte e aterro, terraplenagem estaca a estaca
+- [x] Sugestões: pontos obrigatórios (rota em trechos), pontos de preferência, áreas proibidas ou caras
+- [x] Mini mapa clicável com relevo, prévia colorida por corte e aterro, zoom e arraste
+- [x] Semente editável, "nova a cada cálculo", projeto salvo e carregado (determinismo conferido nos testes)
 
 ## Próximo
 
 - [ ] **Testar no jogo:** nomes dos materiais em `terrain.material`, campos `[scripts]` do formato 2, desempenho real de `terrain.height`
 - [ ] Item "GPS de topografia" pronto no formato 2 do jogo (modelo simples)
-- [ ] Salvar e carregar o plano com `store` (o plano sobrevive a reiniciar o jogo)
-- [ ] Pontos intermediários obrigatórios (A → P1 → P2 → B)
+- [ ] Arrastar pontos já marcados no mini mapa; reordenar os pontos obrigatórios
+- [ ] Clicar numa estaca no perfil e destacá-la no mundo
 - [ ] Mostrar várias alternativas ao mesmo tempo no painel e escolher uma
 - [ ] Seção transversal: taludes de corte e aterro, volume com a inclinação lateral do terreno
 - [ ] Balancear corte e aterro (bota-fora mínimo) no greide

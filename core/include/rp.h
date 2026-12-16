@@ -147,6 +147,40 @@ int         rp_samples(const rp_planner* pl, const double** xyzh /* 4 doubles ea
  * |grade[i+1] - grade[i]| <= max_rise, first and last fixed to the terrain. Returns 0 on failure. */
 int         rp_fit_grade(const double* terrain, int n, double max_rise, double step, double* grade);
 
+/* ================================================================== user guides
+ * Suggestions from the player about where the road should go.
+ *   RP_GUIDE_VIA     the road must pass through (x, z). The route is planned in segments
+ *                    A -> via1 -> via2 -> ... -> B, in the order given. radius, strength unused.
+ *   RP_GUIDE_PREFER  "preferably through here": steps within `radius` get cheaper, by up to
+ *                    `strength` (0..0.9) of their cost in the inner half, fading to 0 at the edge.
+ *   RP_GUIDE_AVOID   "not through here": strength <= 0 forbids the circle; strength > 0 adds
+ *                    strength * length (fading to 0 at the edge) to steps inside it.
+ * Same guides + same params + same seed + same terrain -> the same road. */
+typedef enum { RP_GUIDE_VIA = 0, RP_GUIDE_PREFER = 1, RP_GUIDE_AVOID = 2 } rp_guide_kind;
+typedef struct { int kind; double x, z, radius, strength; } rp_guide;
+
+/* a single segment with PREFER / AVOID guides (VIA guides are ignored here) */
+rp_planner* rp_create_guided(const rp_params* p, rp_vec2 a, rp_vec2 b, const rp_guide* g, int ng);
+
+/* ================================================================== route
+ * A -> vias -> B: one planner per segment, run one after the other, results joined. Same
+ * request / supply / step loop as a planner. Request ids carry the segment. The seed of
+ * segment k is seed + k * 1000003. */
+typedef struct rp_route rp_route;
+
+rp_route*   rp_route_create(const rp_params* p, rp_vec2 a, rp_vec2 b, const rp_guide* g, int ng);
+void        rp_route_destroy(rp_route* r);
+rp_status   rp_route_status(const rp_route* r);
+double      rp_route_progress(const rp_route* r);
+const char* rp_route_text(const rp_route* r);
+int         rp_route_requests(rp_route* r, rp_request* out, int max);
+void        rp_route_supply(rp_route* r, int id, double height, double soil);
+rp_status   rp_route_step(rp_route* r);
+/* joined result: path, stakes (chainage from A), totals; levels of the first segment */
+const rp_result* rp_route_result(const rp_route* r);
+int         rp_route_segments(const rp_route* r);
+const rp_planner* rp_route_segment(const rp_route* r, int i); /* for drawing its samples */
+
 #ifdef __cplusplus
 }
 #endif

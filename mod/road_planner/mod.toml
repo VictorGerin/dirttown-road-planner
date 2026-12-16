@@ -3,7 +3,7 @@
 # Needs "extended luau = true" in mod_configs\mod_loader.ini and a machine that runs
 # scripts/road_planner.luau (see docs/instalacao.md).
 name = "Road Planner"
-version = "0.1.0"
+version = "0.2.0"
 author = "VictorGerin"
 description = "Planeja estradas pelo terreno (A* ponderado, amostragem multi-resolucao) e marca as estacas."
 loader = "4.0"
@@ -24,6 +24,26 @@ help = "Marca o inicio da estrada onde voce esta."
 name = "set end"
 default = "Ctrl+K"
 help = "Marca o fim da estrada onde voce esta."
+
+[[setting]]
+name = "add via"
+default = "Ctrl+P"
+help = "Adiciona um ponto obrigatorio (a estrada passa por aqui) onde voce esta."
+
+[[setting]]
+name = "add prefer"
+default = "Ctrl+O"
+help = "Adiciona um ponto de preferencia onde voce esta (raio e forca do painel)."
+
+[[setting]]
+name = "add avoid"
+default = "Ctrl+I"
+help = "Adiciona uma area a evitar onde voce esta (raio do painel)."
+
+[[setting]]
+name = "remove guide"
+default = "Ctrl+Backspace"
+help = "Remove a sugestao mais proxima de voce."
 
 [[setting]]
 name = "plan"

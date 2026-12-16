@@ -28,6 +28,18 @@ static rp_planner* run(const rp_params* p, rp_vec2 a, rp_vec2 b, hfn h) {
     return pl;
 }
 
+static rp_route* run_route(const rp_params* p, rp_vec2 a, rp_vec2 b, const rp_guide* g, int ng, hfn h) {
+    rp_route* r = rp_route_create(p, a, b, g, ng);
+    rp_request req[512];
+    int guard = 0;
+    while ((rp_route_status(r) == RP_SAMPLING || rp_route_status(r) == RP_READY) && guard++ < 100000) {
+        int n = rp_route_requests(r, req, 512);
+        for (int i = 0; i < n; i++) rp_route_supply(r, req[i].id, h(req[i].x, req[i].z), 1.0);
+        rp_route_step(r);
+    }
+    return r;
+}
+
 int main(void) {
     rp_params p;
     rp_params_default(&p);
@@ -79,6 +91,50 @@ int main(void) {
     CHECK(worst <= 1.0 + 1e-9, "greide: subida max por estaca %.3f <= 1.0", worst);
     CHECK(fabs(g[0] - t[0]) <= 0.05 && fabs(g[49] - t[49]) <= 0.05, "greide: pontas no terreno");
     CHECK(fabs(g[25] - t[25]) > 5, "greide: corta o pico isolado (delta %.1f)", g[25] - t[25]);
+
+    /* 5. guides: via, avoid (forbidden), prefer */
+    {
+        rp_params q; rp_params_default(&q);
+        rp_vec2 A = { 0, 0 }, B = { 600, 0 };
+        rp_guide via = { RP_GUIDE_VIA, 300, 150, 0, 0 };
+        rp_route* rt = run_route(&q, A, B, &via, 1, flat);
+        CHECK(rp_route_status(rt) == RP_DONE, "via: terminou (%s)", rp_route_text(rt));
+        const rp_result* rr = rp_route_result(rt);
+        double best = 1e9;
+        for (int i = 0; i < rr->path_count; i++) best = fmin(best, hypot(rr->path[i].x - 300, rr->path[i].z - 150));
+        CHECK(best < 1e-6, "via: passa exatamente pelo ponto (%.3f m)", best);
+        int mono = 1;
+        for (int i = 1; i < rr->stake_count; i++) if (rr->stakes[i].station <= rr->stakes[i - 1].station) mono = 0;
+        CHECK(mono && fabs(rr->stakes[rr->stake_count - 1].x - B.x) < 1e-6, "via: estacas em ordem ate B (%d)", rr->stake_count);
+        rp_route_destroy(rt);
+
+        rp_guide avoid = { RP_GUIDE_AVOID, 300, 0, 80, 0 };
+        rt = run_route(&q, A, B, &avoid, 1, flat);
+        rr = rp_route_result(rt);
+        best = 1e9;
+        for (int i = 0; i < rr->path_count; i++) best = fmin(best, hypot(rr->path[i].x - 300, rr->path[i].z));
+        CHECK(rp_route_status(rt) == RP_DONE && best >= 80 - 1e-6, "evitar: fica fora do circulo (mais perto %.1f m >= 80)", best);
+        rp_route_destroy(rt);
+
+        rp_guide pref = { RP_GUIDE_PREFER, 300, 120, 90, 0.8 };
+        rt = run_route(&q, A, B, &pref, 1, flat);
+        rr = rp_route_result(rt);
+        best = 1e9;
+        for (int i = 0; i < rr->path_count; i++) best = fmin(best, hypot(rr->path[i].x - 300, rr->path[i].z - 120));
+        CHECK(rp_route_status(rt) == RP_DONE && best < 60, "preferir: puxa a estrada para o ponto (%.1f m do centro)", best);
+        rp_route_destroy(rt);
+
+        /* determinism of the whole route */
+        rp_guide two[2] = { { RP_GUIDE_VIA, 300, 150, 0, 0 }, { RP_GUIDE_PREFER, 450, -60, 70, 0.6 } };
+        q.seed = 1234;
+        rp_route* r1 = run_route(&q, A, B, two, 2, wall);
+        rp_route* r2 = run_route(&q, A, B, two, 2, wall);
+        const rp_result *x1 = rp_route_result(r1), *x2 = rp_route_result(r2);
+        int same = x1->stake_count == x2->stake_count && x1->path_count == x2->path_count;
+        for (int i = 0; same && i < x1->stake_count; i++) same = x1->stakes[i].x == x2->stakes[i].x && x1->stakes[i].grade == x2->stakes[i].grade;
+        CHECK(same, "semente 1234: rota identica nas duas execucoes");
+        rp_route_destroy(r1); rp_route_destroy(r2);
+    }
 
     printf(fails ? "\n%d falha(s)\n" : "\ntudo certo\n", fails);
     return fails;

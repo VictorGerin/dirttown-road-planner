@@ -5,7 +5,12 @@ Mod para **Dirt Town** que planeja estradas pelo terreno e marca as estacas no j
 - **Busca ponderada (A\*)** entre dois pontos, com pesos ajustáveis: distância, terraplenagem, rampa, curvas e tipo de solo.
 - **Amostragem multi-resolução com jitter:** uma grade grossa primeiro, depois grades cada vez mais finas só num corredor em volta do traçado. A fase da grade e a posição de cada amostra são aleatórias, controladas por uma **semente**: a mesma semente repete o resultado, outra semente gera uma alternativa.
 - **Greide ótimo:** programação dinâmica que minimiza corte + aterro respeitando a rampa máxima.
-- **No jogo:** painel com sliders, planta e perfil (Dear ImGui); estacas 3D com corte/aterro (`loader.marker`); terraplenagem automática opcional (`terrain.flatten`).
+- **Sugestões do jogador:** pontos **obrigatórios** (a rota passa por eles), pontos de **preferência** (atraem a estrada) e áreas a **evitar** (proibidas ou só caras).
+- **No jogo:**
+  - **mini mapa** do relevo onde você clica no início, no fim e nas sugestões (ou marca a pé, com teclas);
+  - **prévia** colorida por corte e aterro no mapa e no perfil;
+  - **semente** editável e projeto salvo, para repetir o mesmo traçado;
+  - estacas 3D (`loader.marker`) e terraplenagem automática opcional (`terrain.flatten`).
 
 > **Estado:** o núcleo, o simulador e os testes rodam e passam fora do jogo. A DLL compila com o SDK do Mod Loader 4.x,
 > mas **ainda não foi testada dentro do jogo**. Veja [docs/roadmap.md](docs/roadmap.md).
@@ -14,6 +19,14 @@ Mod para **Dirt Town** que planeja estradas pelo terreno e marca as estacas no j
 
 *Terreno sintético de 1 km²: crista de rocha (cinza), vale com lama (marrom). Pontos amarelos = grade de 32 m;
 azul/rosa/verde = níveis 16, 8 e 4 m, só no corredor. Linha vermelha = traçado; pontos brancos = estacas.*
+
+Com sugestões: um ponto obrigatório (anel preto), um ponto de preferência (verde) e uma área proibida (vermelho):
+
+```bat
+build\rp_sim.exe --balance 0.5 --via 700,350 --prefer 430,60,90,0.85 --avoid 600,700,90,0 --out out
+```
+
+![Traçado com sugestões](docs/img/plano_sugestoes.png)
 
 ## Estrutura
 
@@ -54,6 +67,9 @@ build\rp_sim.exe --alts 3 --balance 0.5 --out out
 | `--budget` | 300 | alturas respondidas por tick (simula o custo no jogo) |
 | `--ax --az --bx --bz` | 80 120 930 900 | início e fim |
 | `--terrain` | 7 | semente do terreno sintético |
+| `--via X,Z` | — | ponto obrigatório (repita para vários, na ordem) |
+| `--prefer X,Z,R,F` | — | ponto de preferência: raio R, força F (0,1 a 0,9) |
+| `--avoid X,Z,R[,C]` | — | área a evitar: C = 0 proibida, C > 0 custo extra por metro |
 
 Exemplo (terreno sintético, A→B em linha reta = 1153 m):
 
@@ -72,13 +88,16 @@ Veja [docs/instalacao.md](docs/instalacao.md). Resumo: Mod Loader 4.x com `exten
 
 | Tecla (padrão) | Ação |
 |---|---|
-| `F7` | abre/fecha o painel |
+| `F7` | abre/fecha o painel (mini mapa, pesos, semente, projeto) |
 | `Ctrl+J` / `Ctrl+K` | marca início / fim onde você está |
+| `Ctrl+P` / `Ctrl+O` / `Ctrl+I` | adiciona ponto obrigatório / de preferência / área a evitar onde você está |
+| `Ctrl+Backspace` | remove a sugestão mais próxima |
 | `Ctrl+L` | calcula |
 | `Ctrl+U` | terraplenagem automática ao longo das estacas (host) |
 
 ## Documentação
 
+- [Interface](docs/interface.md): mini mapa, ferramentas, prévia, semente, projeto
 - [Arquitetura](docs/arquitetura.md): quem faz o quê (DLL, Luau, jogo)
 - [Amostragem](docs/amostragem.md): multi-resolução, jitter, corredor, re-alargamento
 - [Função de custo](docs/custo.md): os pesos e como normalizar

@@ -11,6 +11,17 @@ custo = w_dist  · d
       + travessia (passos diagonais e em L)
 ```
 
+e, com sugestões do jogador, medidas no meio do passo:
+
+```
+preferir:  custo × (1 − força · min(1, 2·(1 − dist/raio)))       (dentro do raio)
+evitar:    passo proibido (força 0)  ou  + força · d · (1 − dist/raio)
+```
+
+A heurística passa a ser `w_dist · (1 − maior força de preferência) · distância em linha reta`. Assim ela continua
+sem superestimar, e o A\* continua ótimo. Pontos obrigatórios dividem a rota em trechos (`rp_route`), e o greide de
+cada trecho começa e termina no terreno do ponto.
+
 | Termo | Incentiva | Observação |
 |---|---|---|
 | Distância | estrada curta | também é a heurística do A\* (`w_dist` × distância em linha reta), que nunca superestima, então o caminho é ótimo na grade |

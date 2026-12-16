@@ -11,7 +11,8 @@
 
 local MOD = "road_planner"
 local BUDGET = 300            -- heights per tick (60 ticks/s): ~18 000 a second
-local MARKERS = 24            -- the loader draws 32 markers at most; leave some for other mods
+local MARKERS = 20            -- stakes shown; the loader draws 32 markers at most
+local POINT_MARKERS = 8       -- start, end and suggestions shown
 local BUILD_PER_TICK = 1      -- flatten calls per tick when building (the game has an edit budget)
 
 -- soil cost factor by material name; unknown names count as 1. Names other than "dirt" and "mud"
@@ -94,10 +95,36 @@ local function fmt_delta(d: number): string
 end
 
 local shown = 0
+local shown_points = 0
+local POINT_LABEL: { [string]: string } = {
+	A = "INICIO", B = "FIM", via = "PASSAR AQUI", prefer = "PREFERIR (r %.0f m)", avoid = "EVITAR (r %.0f m)",
+}
+
+-- start, end and suggestions marked in the panel or on foot, nearest first
+local function draw_points(me)
+	local pts = roadplanner.points()
+	local list: { { d: number, k: string, x: number, z: number, r: number } } = {}
+	for i = 1, #pts, 4 do
+		local k, x, z, r = pts[i], pts[i + 1], pts[i + 2], pts[i + 3]
+		local dx, dz = x - me.x, z - me.z
+		table.insert(list, { d = dx * dx + dz * dz, k = k, x = x, z = z, r = r })
+	end
+	table.sort(list, function(a, b) return a.d < b.d end)
+	local count = math.min(POINT_MARKERS, #list)
+	for i = 1, count do
+		local p = list[i]
+		local h = terrain.height(p.x, p.z) or me.y
+		loader.marker("rp_point_" .. i, p.x, h + 3, p.z, string.format(POINT_LABEL[p.k] or p.k, p.r))
+	end
+	for i = count + 1, shown_points do loader.marker("rp_point_" .. i, nil) end
+	shown_points = count
+end
 
 function render(dt: number)
 	if not ready() then return end
-	local text, progress, done = roadplanner.status()
+	local me0 = loader.player_pos()
+	if me0 ~= nil then draw_points(me0) end
+	local text, progress, done, seed = roadplanner.status()
 	if not done then
 		if progress > 0 then loader.show("road_planner", "Estrada: " .. text) end
 		return
@@ -124,6 +151,7 @@ function render(dt: number)
 		if station ~= nil then
 			local label = string.format("E%d  +%.0f m\ngreide %.2f\n%s", i - 1, station, grade, fmt_delta(delta))
 			loader.marker("rp_stake_" .. k, x, math.max(ground, grade) + 1.5, z, label)
+			if k == 1 then loader.show("road_planner_seed", string.format("Estrada: semente %d", seed or 0)) end
 		end
 	end
 	for k = count + 1, shown do loader.marker("rp_stake_" .. k, nil) end

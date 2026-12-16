@@ -1,13 +1,16 @@
 // road_planner.cpp - the Road Planner code mod for the Dirt Town Mod Loader (4.x).
 //
 // What this DLL does
-//   * owns the planner (core/rp.c) and runs its heavy steps (A*, grade DP) on a worker thread;
-//   * adds Luau functions (table `roadplanner`) so a machine script can feed it terrain heights
-//     (terrain.height is only reachable from Luau) and read the stakes back to draw markers;
-//   * draws a panel with the game's Dear ImGui: weight sliders, plan view, profile, totals;
-//   * keys: set start / set end at the player's position, open the panel, plan.
+//   * owns the planner route (core/rp.c) and runs its heavy steps (A*, grade DP) on a worker thread;
+//   * reads a coarse overview of the site for the mini map (heights asked through the same Luau queue);
+//   * adds Luau functions (table `roadplanner`) so a machine script feeds it terrain heights
+//     (terrain.height is only reachable from Luau) and reads stakes and points back for markers;
+//   * draws a panel with the game's Dear ImGui: mini map where the player clicks the start, the end
+//     and suggestions (must pass / prefer / avoid), the preview coloured by cut and fill, the profile,
+//     weight sliders, the seed, and save / load of a project;
+//   * keys: the same marks on foot, at the player's position.
 //
-// The Luau side is mod/road_planner/scripts/road_planner.luau. See docs/arquitetura.md.
+// The Luau side is mod/road_planner/scripts/road_planner.luau. See docs/arquitetura.md and docs/interface.md.
 #include "paper.h"   // modloader.h + Dear ImGui (the game's 1.92.9 docking build)
 
 extern "C" {
@@ -18,97 +21,219 @@ extern "C" {
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
 static const char* const MOD = "road_planner";
 static const MLApi* ml = nullptr;
+static HMODULE g_self = nullptr;
 
-// ------------------------------------------------------------------ state
-struct Snapshot {                       // what the panel and Luau read; copied under g_mx
+// ------------------------------------------------------------------ state (all under g_mx)
+struct Guide { int kind; double x, z, r, s; };   // rp_guide kinds: 0 via, 1 prefer, 2 avoid
+
+struct Snapshot {                       // the last result, for the panel and Luau
     std::vector<rp_vec2> path;
     std::vector<rp_stake> stakes;
-    std::vector<float> samples;         // x, z, level (a thinned copy for the plan view)
+    std::vector<float> samples;         // x, z, level (thinned)
     double length = 0, cut = 0, fill = 0, max_grade = 0;
     int total_samples = 0, reexpansions = 0;
+    uint64_t seed = 0;
     bool done = false;
 };
 
-static std::mutex g_mx;                 // guards everything below
+struct Overview {                       // coarse height grid for the mini map
+    static const int N = 96;
+    double cx = 0, cz = 0, size = 1024;  // centre and side, metres
+    std::vector<float> h;               // N*N
+    std::vector<unsigned char> have;
+    int pending = 0, rr = 0;
+    bool active = false;
+    float lo = 0, hi = 1;
+    double cell() const { return size / N; }
+    double x_of(int i) const { return cx - size * 0.5 + (i + 0.5) * cell(); }
+    double z_of(int j) const { return cz - size * 0.5 + (j + 0.5) * cell(); }
+};
+
+static std::mutex g_mx;
 static std::condition_variable g_cv;
-static rp_planner* g_pl = nullptr;
+static rp_route* g_rt = nullptr;
 static rp_params g_params;
 static float g_balance = 0.5f;
 static rp_vec2 g_a{}, g_b{};
 static bool g_has_a = false, g_has_b = false;
+static std::vector<Guide> g_guides;
 static uint64_t g_seed = 1;
+static bool g_seed_random = false;
 static Snapshot g_snap;
-static char g_status[160] = "marque o inicio e o fim";
+static Overview g_ov;
+static char g_status[200] = "marque o inicio e o fim (no mini mapa ou a pe)";
 static float g_progress = 0;
 static std::atomic<bool> g_quit{false};
 static bool g_open = false;
-static std::atomic<uintptr_t> g_site{0};   // the session object from the last tick, for PlayerPos in the panel
+static std::atomic<uintptr_t> g_site{0};
+static char g_project[48] = "projeto";
+static int g_io = 0;                    // 1 save, 2 load: done by the worker
 
-static void TakeSnapshot() {            // g_mx held
-    const rp_result* r = rp_get_result(g_pl);
-    g_snap.path.assign(r->path, r->path + r->path_count);
+// ------------------------------------------------------------------ planning
+static void TakeSnapshot() {
+    const rp_result* r = rp_route_result(g_rt);
+    g_snap.path.assign(r->path, r->path + (r->path ? r->path_count : 0));
     g_snap.stakes.assign(r->stakes, r->stakes + (r->stakes ? r->stake_count : 0));
-    const double* s; int n = rp_samples(g_pl, &s);
     g_snap.samples.clear();
-    int stride = n > 6000 ? n / 6000 : 1;
-    for (int i = 0; i < n; i += stride) {
-        g_snap.samples.push_back((float)s[i * 4]);
-        g_snap.samples.push_back((float)s[i * 4 + 1]);
-        g_snap.samples.push_back((float)s[i * 4 + 3]);
+    for (int sg = 0; sg < rp_route_segments(g_rt); sg++) {
+        const double* s;
+        int n = rp_samples(rp_route_segment(g_rt, sg), &s);
+        int stride = n > 4000 ? n / 4000 : 1;
+        for (int i = 0; i < n; i += stride) {
+            g_snap.samples.push_back((float)s[i * 4]);
+            g_snap.samples.push_back((float)s[i * 4 + 1]);
+            g_snap.samples.push_back((float)s[i * 4 + 3]);
+        }
     }
     g_snap.length = r->length; g_snap.cut = r->cut; g_snap.fill = r->fill; g_snap.max_grade = r->max_grade;
-    g_snap.total_samples = n; g_snap.reexpansions = r->reexpansions;
-    g_snap.done = rp_status_of(g_pl) == RP_DONE;
+    g_snap.total_samples = r->samples; g_snap.reexpansions = r->reexpansions;
+    g_snap.done = rp_route_status(g_rt) == RP_DONE;
 }
 
-static void StartPlan() {               // g_mx held
+static void StartPlan() {
     if (!g_has_a || !g_has_b) { snprintf(g_status, sizeof g_status, "marque o inicio e o fim primeiro"); return; }
-    if (g_pl) rp_destroy(g_pl);
+    if (g_seed_random) g_seed = (GetTickCount64() * 2654435761ull) % 1000000ull + 1;
+    if (g_rt) rp_route_destroy(g_rt);
     rp_params p = g_params;
     rp_params_balance(&p, g_balance);
     p.seed = g_seed;
-    g_pl = rp_create(&p, g_a, g_b);
+    std::vector<rp_guide> gs;
+    for (const Guide& g : g_guides) gs.push_back(rp_guide{ g.kind, g.x, g.z, g.r, g.s });
+    g_rt = rp_route_create(&p, g_a, g_b, gs.data(), (int)gs.size());
     g_snap = Snapshot{};
-    snprintf(g_status, sizeof g_status, "%s", g_pl ? rp_status_text(g_pl) : "sem memoria");
+    g_snap.seed = g_seed;
+    snprintf(g_status, sizeof g_status, "%s", g_rt ? rp_route_text(g_rt) : "sem memoria");
     g_cv.notify_all();
 }
 
-// worker: runs rp_step (A*, grade) off the game's threads
+static void StartOverview(double cx, double cz, double size) {
+    g_ov.cx = cx; g_ov.cz = cz; g_ov.size = size;
+    g_ov.h.assign(Overview::N * Overview::N, 0.0f);
+    g_ov.have.assign(Overview::N * Overview::N, 0);
+    g_ov.pending = Overview::N * Overview::N;
+    g_ov.rr = 0;
+    g_ov.active = true;
+    g_ov.lo = 1e9f; g_ov.hi = -1e9f;
+}
+
+// ------------------------------------------------------------------ projects (text files next to the DLL)
+static std::string ProjectPath() {
+    char dll[MAX_PATH];
+    DWORD n = GetModuleFileNameA(g_self, dll, MAX_PATH);
+    std::string dir(dll, n);
+    dir = dir.substr(0, dir.find_last_of("\\/") + 1) + "projects\\";
+    CreateDirectoryA(dir.c_str(), nullptr);
+    std::string name;
+    for (const char* c = g_project; *c; c++)
+        if (isalnum((unsigned char)*c) || *c == '_' || *c == '-') name += *c;
+    if (name.empty()) name = "projeto";
+    return dir + name + ".txt";
+}
+
+static void SaveProject() {
+    std::string path = ProjectPath();
+    FILE* f = fopen(path.c_str(), "w");
+    if (!f) { snprintf(g_status, sizeof g_status, "nao consegui gravar %s", path.c_str()); return; }
+    const rp_params& p = g_params;
+    fprintf(f, "version=1\nseed=%llu\nbalance=%.6f\n", (unsigned long long)g_seed, g_balance);
+    fprintf(f, "grade_ideal=%.6f\ngrade_max=%.6f\nw_grade=%.6f\nw_curve=%.6f\nw_soil=%.6f\n", p.grade_ideal, p.grade_max, p.w_grade, p.w_curve, p.w_soil);
+    fprintf(f, "road_width=%.6f\ncell_coarse=%.6f\ncell_fine=%.6f\nstation_spacing=%.6f\njitter=%.6f\n", p.road_width, p.cell_coarse, p.cell_fine, p.station_spacing, p.jitter);
+    if (g_has_a) fprintf(f, "a=%.4f,%.4f\n", g_a.x, g_a.z);
+    if (g_has_b) fprintf(f, "b=%.4f,%.4f\n", g_b.x, g_b.z);
+    for (const Guide& g : g_guides) fprintf(f, "guide=%d,%.4f,%.4f,%.4f,%.4f\n", g.kind, g.x, g.z, g.r, g.s);
+    fclose(f);
+    snprintf(g_status, sizeof g_status, "projeto salvo: %s", path.c_str());
+}
+
+static void LoadProject() {
+    std::string path = ProjectPath();
+    FILE* f = fopen(path.c_str(), "r");
+    if (!f) { snprintf(g_status, sizeof g_status, "nao encontrei %s", path.c_str()); return; }
+    rp_params p; rp_params_default(&p);
+    std::vector<Guide> gs;
+    bool ha = false, hb = false; rp_vec2 a{}, b{};
+    unsigned long long seed = g_seed; float bal = g_balance;
+    char line[256];
+    while (fgets(line, sizeof line, f)) {
+        char key[32]; char val[200];
+        if (sscanf(line, "%31[^=]=%199[^\n]", key, val) != 2) continue;
+        double v = atof(val);
+        if (!strcmp(key, "seed")) seed = strtoull(val, nullptr, 10);
+        else if (!strcmp(key, "balance")) bal = (float)v;
+        else if (!strcmp(key, "grade_ideal")) p.grade_ideal = v;
+        else if (!strcmp(key, "grade_max")) p.grade_max = v;
+        else if (!strcmp(key, "w_grade")) p.w_grade = v;
+        else if (!strcmp(key, "w_curve")) p.w_curve = v;
+        else if (!strcmp(key, "w_soil")) p.w_soil = v;
+        else if (!strcmp(key, "road_width")) p.road_width = v;
+        else if (!strcmp(key, "cell_coarse")) p.cell_coarse = v;
+        else if (!strcmp(key, "cell_fine")) p.cell_fine = v;
+        else if (!strcmp(key, "station_spacing")) p.station_spacing = v;
+        else if (!strcmp(key, "jitter")) p.jitter = v;
+        else if (!strcmp(key, "a")) ha = sscanf(val, "%lf,%lf", &a.x, &a.z) == 2;
+        else if (!strcmp(key, "b")) hb = sscanf(val, "%lf,%lf", &b.x, &b.z) == 2;
+        else if (!strcmp(key, "guide")) {
+            Guide g{};
+            if (sscanf(val, "%d,%lf,%lf,%lf,%lf", &g.kind, &g.x, &g.z, &g.r, &g.s) == 5) gs.push_back(g);
+        }
+    }
+    fclose(f);
+    g_params = p; g_seed = seed; g_balance = bal; g_seed_random = false;
+    g_has_a = ha; g_a = a; g_has_b = hb; g_b = b; g_guides = gs;
+    snprintf(g_status, sizeof g_status, "projeto carregado (semente %llu): clique Planejar para repetir", seed);
+}
+
+// worker: runs rp_route_step (A*, grade) and file work off the game's threads
 static void Worker() {
     std::unique_lock<std::mutex> lk(g_mx);
     while (!g_quit) {
         g_cv.wait_for(lk, std::chrono::milliseconds(50));
-        if (!g_pl || rp_status_of(g_pl) != RP_READY) continue;
-        rp_step(g_pl);                   // holds the lock: Luau calls use try_lock and skip a tick
+        if (g_io == 1) { SaveProject(); g_io = 0; }
+        if (g_io == 2) { LoadProject(); g_io = 0; }
+        if (!g_rt || rp_route_status(g_rt) != RP_READY) continue;
+        rp_route_step(g_rt);             // holds the lock: Luau calls use try_lock and skip a tick
         TakeSnapshot();
-        snprintf(g_status, sizeof g_status, "%s", rp_status_text(g_pl));
-        g_progress = (float)rp_progress(g_pl);
-        if (rp_status_of(g_pl) == RP_DONE) ml->Toast("Road planner: tracado pronto");
-        if (rp_status_of(g_pl) == RP_FAILED) ml->Toast("Road planner: falhou (veja o painel)");
+        snprintf(g_status, sizeof g_status, "%s", rp_route_text(g_rt));
+        g_progress = (float)rp_route_progress(g_rt);
+        if (rp_route_status(g_rt) == RP_DONE) ml->Toast("Road planner: tracado pronto");
+        if (rp_route_status(g_rt) == RP_FAILED) ml->Toast("Road planner: falhou (veja o painel)");
     }
 }
 
 // ------------------------------------------------------------------ Luau functions (table roadplanner)
 static const MLLuau* lua = nullptr;
 
-// roadplanner.requests(max) -> { id, x, z, id, x, z, ... } (empty while nothing is needed)
+// roadplanner.requests(max) -> { id, x, z, id, x, z, ... }: the mini map's heights first, then the route's
 static int L_requests(void* L) {
     int max = lua->checkinteger(L, 1);
     if (max < 1) max = 1;
     if (max > 2000) max = 2000;
     static std::vector<rp_request> buf;
+    buf.resize((size_t)max);
     int n = 0;
     {
         std::unique_lock<std::mutex> lk(g_mx, std::try_to_lock);
-        if (lk.owns_lock() && g_pl) {
-            buf.resize((size_t)max);
-            n = rp_requests(g_pl, buf.data(), max);
+        if (lk.owns_lock()) {
+            if (g_ov.active && g_ov.pending > 0) {
+                const int NN = Overview::N * Overview::N;
+                for (int scanned = 0; scanned < NN && n < max; scanned++) {
+                    int k = g_ov.rr++ % NN;
+                    if (g_ov.have[k]) continue;
+                    buf[n].id = -(k + 1);
+                    buf[n].x = g_ov.x_of(k % Overview::N);
+                    buf[n].z = g_ov.z_of(k / Overview::N);
+                    n++;
+                }
+            }
+            if (g_rt && n < max) n += rp_route_requests(g_rt, buf.data() + n, max - n);
         }
     }
     lua->createtable(L, n * 3, 0);
@@ -125,26 +250,36 @@ static int L_supply(void* L) {
     int id = lua->checkinteger(L, 1);
     double h = lua->checknumber(L, 2);
     double soil = lua->gettop(L) >= 3 && lua->type(L, 3) == 3 ? lua->checknumber(L, 3) : 1.0;
-    // The worker holds the lock only while computing, and then every height is already in: a
-    // height that cannot be handed in now stays open and is asked again later.
+    // The worker holds the lock only while computing, when no route height is open: a height that
+    // cannot be handed in now stays open and is asked again later.
     std::unique_lock<std::mutex> lk(g_mx, std::try_to_lock);
-    if (lk.owns_lock() && g_pl) {
-        rp_supply(g_pl, id, h, soil);
-        snprintf(g_status, sizeof g_status, "%s", rp_status_text(g_pl));
-        g_progress = (float)rp_progress(g_pl);
-        if (rp_status_of(g_pl) == RP_READY) g_cv.notify_all();
+    if (!lk.owns_lock()) return 0;
+    if (id < 0) {
+        int k = -id - 1;
+        if (k < (int)g_ov.have.size() && !g_ov.have[k]) {
+            g_ov.h[k] = (float)h; g_ov.have[k] = 1; g_ov.pending--;
+            g_ov.lo = fminf(g_ov.lo, (float)h); g_ov.hi = fmaxf(g_ov.hi, (float)h);
+        }
+        return 0;
+    }
+    if (g_rt) {
+        rp_route_supply(g_rt, id, h, soil);
+        snprintf(g_status, sizeof g_status, "%s", rp_route_text(g_rt));
+        g_progress = (float)rp_route_progress(g_rt);
+        if (rp_route_status(g_rt) == RP_READY) g_cv.notify_all();
     }
     return 0;
 }
 
-// roadplanner.status() -> text, progress 0..1, done
+// roadplanner.status() -> text, progress 0..1, done, seed
 static int L_status(void* L) {
     std::unique_lock<std::mutex> lk(g_mx, std::try_to_lock);
-    if (!lk.owns_lock()) { lua->pushstring(L, "calculando..."); lua->pushnumber(L, g_progress); lua->pushboolean(L, 0); return 3; }
+    if (!lk.owns_lock()) { lua->pushstring(L, "calculando..."); lua->pushnumber(L, g_progress); lua->pushboolean(L, 0); lua->pushnumber(L, 0); return 4; }
     lua->pushstring(L, g_status);
     lua->pushnumber(L, g_progress);
     lua->pushboolean(L, g_snap.done);
-    return 3;
+    lua->pushnumber(L, (double)g_snap.seed);
+    return 4;
 }
 
 // roadplanner.stake_count() -> n (0 until a plan is done)
@@ -165,38 +300,180 @@ static int L_stake(void* L) {
     return 6;
 }
 
+// roadplanner.points() -> { kind, x, z, radius, ... }  kind: "A", "B", "via", "prefer", "avoid"
+static int L_points(void* L) {
+    std::unique_lock<std::mutex> lk(g_mx, std::try_to_lock);
+    struct P { const char* k; double x, z, r; };
+    std::vector<P> ps;
+    if (lk.owns_lock()) {
+        if (g_has_a) ps.push_back({ "A", g_a.x, g_a.z, 0 });
+        if (g_has_b) ps.push_back({ "B", g_b.x, g_b.z, 0 });
+        static const char* names[3] = { "via", "prefer", "avoid" };
+        for (const Guide& g : g_guides) ps.push_back({ names[g.kind % 3], g.x, g.z, g.r });
+    }
+    lua->createtable(L, (int)ps.size() * 4, 0);
+    int k = 1;
+    for (const P& p : ps) {
+        lua->pushinteger(L, k++); lua->pushstring(L, p.k); lua->rawset(L, -3);
+        lua->pushinteger(L, k++); lua->pushnumber(L, p.x); lua->rawset(L, -3);
+        lua->pushinteger(L, k++); lua->pushnumber(L, p.z); lua->rawset(L, -3);
+        lua->pushinteger(L, k++); lua->pushnumber(L, p.r); lua->rawset(L, -3);
+    }
+    return 1;
+}
+
 // roadplanner.width() -> road width in metres
 static int L_width(void* L) { lua->pushnumber(L, g_params.road_width); return 1; }
 
-// ------------------------------------------------------------------ panel
-static void DrawPlan(ImVec2 size) {
+// ------------------------------------------------------------------ panel helpers
+enum Tool { T_START, T_END, T_VIA, T_PREFER, T_AVOID, T_ERASE };
+static int g_tool = T_START;
+static float g_new_r = 40, g_new_s = 0.6f;
+static bool g_new_forbid = true;
+static float g_zoom = 1, g_panx = 0, g_panz = 0;   // view of the mini map
+static bool g_show_samples = false;
+
+static ImU32 DeltaColour(double d) {        // red cut, blue fill, green on grade
+    double a = fmin(fabs(d) / 2.0, 1.0);
+    if (fabs(d) < 0.1) return IM_COL32(40, 150, 40, 255);
+    if (d < 0) return IM_COL32(150 + (int)(100 * a), 60 - (int)(40 * a), 40, 255);
+    return IM_COL32(40, 90 - (int)(40 * a), 150 + (int)(100 * a), 255);
+}
+
+static void AddGuide(int kind, double x, double z) {
+    Guide g{ kind, x, z, kind == 0 ? 0.0 : (double)g_new_r, 0.0 };
+    if (kind == RP_GUIDE_PREFER) g.s = g_new_s;
+    if (kind == RP_GUIDE_AVOID) g.s = g_new_forbid ? 0.0 : g_new_s * 5.0;
+    g_guides.push_back(g);
+}
+
+static void EraseNearest(double x, double z, double maxd) {
+    int best = -1; double bd = maxd;
+    for (size_t i = 0; i < g_guides.size(); i++) {
+        double d = hypot(g_guides[i].x - x, g_guides[i].z - z);
+        if (d < bd) { bd = d; best = (int)i; }
+    }
+    if (best >= 0) g_guides.erase(g_guides.begin() + best);
+}
+
+// the mini map: overview hillshade, samples, preview coloured by cut / fill, points; click to mark
+static void DrawMiniMap(float side) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 o = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("##plan", size);
-    dl->AddRect(o, ImVec2(o.x + size.x, o.y + size.y), paper::kRule);
-    if (!g_has_a && !g_has_b) return;
-    double x0 = fmin(g_a.x, g_b.x), x1 = fmax(g_a.x, g_b.x), z0 = fmin(g_a.z, g_b.z), z1 = fmax(g_a.z, g_b.z);
-    for (size_t i = 0; i + 2 < g_snap.samples.size(); i += 3) {
-        x0 = fmin(x0, g_snap.samples[i]); x1 = fmax(x1, g_snap.samples[i]);
-        z0 = fmin(z0, g_snap.samples[i + 1]); z1 = fmax(z1, g_snap.samples[i + 1]);
+    ImVec2 sz(side, side);
+    ImGui::InvisibleButton("##minimap", sz, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    bool hovered = ImGui::IsItemHovered();
+    dl->AddRectFilled(o, ImVec2(o.x + side, o.y + side), IM_COL32(205, 195, 150, 255));
+    dl->PushClipRect(o, ImVec2(o.x + side, o.y + side), true);
+
+    // world <-> screen: the overview square fills the map at zoom 1; north (+z) up
+    double view = g_ov.size / g_zoom;
+    double vcx = g_ov.cx + g_panx, vcz = g_ov.cz + g_panz;
+    float k = (float)(side / view);
+    auto P = [&](double x, double z) { return ImVec2(o.x + side * 0.5f + (float)(x - vcx) * k, o.y + side * 0.5f - (float)(z - vcz) * k); };
+    auto W = [&](ImVec2 s, double* x, double* z) { *x = vcx + (s.x - o.x - side * 0.5f) / k; *z = vcz - (s.y - o.y - side * 0.5f) / k; };
+
+    // hillshade of the overview
+    if (!g_ov.h.empty()) {
+        const int N = Overview::N;
+        float span = g_ov.hi > g_ov.lo ? g_ov.hi - g_ov.lo : 1;
+        double c = g_ov.cell();
+        for (int j = 0; j < N; j++)
+            for (int i = 0; i < N; i++) {
+                int q = j * N + i;
+                if (!g_ov.have[q]) continue;
+                float h = g_ov.h[q];
+                float hx = (i + 1 < N && g_ov.have[q + 1]) ? g_ov.h[q + 1] - h : 0;
+                float hz = (j + 1 < N && g_ov.have[q + N]) ? g_ov.h[q + N] - h : 0;
+                float shade = 0.75f + 0.25f * (-hx + hz) / (float)c * 4.0f;
+                shade = fminf(fmaxf(shade, 0.35f), 1.15f);
+                float e = (h - g_ov.lo) / span;
+                int r = (int)fminf(255, (95 + 120 * e) * shade), g = (int)fminf(255, (125 + 75 * e) * shade), b = (int)fminf(255, (75 + 45 * e) * shade);
+                double x = g_ov.x_of(i), z = g_ov.z_of(j);
+                ImVec2 a = P(x - c * 0.5, z + c * 0.5), bq = P(x + c * 0.5, z - c * 0.5);
+                dl->AddRectFilled(a, ImVec2(bq.x + 1, bq.y + 1), IM_COL32(r, g, b, 255));
+            }
     }
-    double span = fmax(fmax(x1 - x0, z1 - z0), 10.0) * 1.05;
-    double cx = 0.5 * (x0 + x1), cz = 0.5 * (z0 + z1);
-    float k = (float)(fmin(size.x, size.y) / span);
-    auto P = [&](double x, double z) {   // north (+z) up
-        return ImVec2(o.x + size.x * 0.5f + (float)(x - cx) * k, o.y + size.y * 0.5f - (float)(z - cz) * k);
-    };
-    static const ImU32 lc[4] = { IM_COL32(150, 130, 60, 120), IM_COL32(60, 120, 160, 120), IM_COL32(150, 60, 150, 120), IM_COL32(60, 140, 60, 120) };
-    for (size_t i = 0; i + 2 < g_snap.samples.size(); i += 3) {
-        int lv = (int)g_snap.samples[i + 2];
-        if (lv < 0) continue;
-        dl->AddRectFilled(P(g_snap.samples[i], g_snap.samples[i + 1]), ImVec2(P(g_snap.samples[i], g_snap.samples[i + 1]).x + 1.5f, P(g_snap.samples[i], g_snap.samples[i + 1]).y + 1.5f), lc[lv & 3]);
+    if (g_show_samples)
+        for (size_t i = 0; i + 2 < g_snap.samples.size(); i += 3) {
+            ImVec2 s = P(g_snap.samples[i], g_snap.samples[i + 1]);
+            dl->AddRectFilled(s, ImVec2(s.x + 1.5f, s.y + 1.5f), IM_COL32(60, 60, 160, 110));
+        }
+
+    // preview: path, coloured stake to stake by cut / fill
+    const auto& st = g_snap.stakes;
+    if (st.size() >= 2) {
+        for (size_t i = 0; i + 1 < st.size(); i++)
+            dl->AddLine(P(st[i].x, st[i].z), P(st[i + 1].x, st[i + 1].z), DeltaColour(0.5 * (st[i].delta + st[i + 1].delta)), 3.5f * paper::S());
+        for (const rp_stake& s : st) dl->AddCircleFilled(P(s.x, s.z), 1.8f * paper::S(), paper::kInk);
+    } else {
+        for (size_t i = 0; i + 1 < g_snap.path.size(); i++)
+            dl->AddLine(P(g_snap.path[i].x, g_snap.path[i].z), P(g_snap.path[i + 1].x, g_snap.path[i + 1].z), IM_COL32(120, 120, 120, 200), 2.0f);
     }
-    for (size_t i = 0; i + 1 < g_snap.path.size(); i++)
-        dl->AddLine(P(g_snap.path[i].x, g_snap.path[i].z), P(g_snap.path[i + 1].x, g_snap.path[i + 1].z), paper::kRed, 2.0f * paper::S());
-    for (const rp_stake& s : g_snap.stakes) dl->AddCircleFilled(P(s.x, s.z), 2.0f * paper::S(), paper::kInk);
-    if (g_has_a) dl->AddCircleFilled(P(g_a.x, g_a.z), 5 * paper::S(), IM_COL32(40, 120, 40, 255));
-    if (g_has_b) dl->AddCircleFilled(P(g_b.x, g_b.z), 5 * paper::S(), IM_COL32(160, 40, 40, 255));
+
+    // suggestions
+    int vi = 0;
+    for (const Guide& g : g_guides) {
+        ImVec2 c = P(g.x, g.z);
+        char t[16];
+        if (g.kind == RP_GUIDE_VIA) {
+            dl->AddCircle(c, 6 * paper::S(), paper::kInk, 0, 2.5f);
+            snprintf(t, sizeof t, "P%d", ++vi);
+            dl->AddText(ImVec2(c.x + 7, c.y - 7), paper::kInk, t);
+        } else {
+            ImU32 col = g.kind == RP_GUIDE_PREFER ? IM_COL32(30, 140, 30, 255) : IM_COL32(190, 30, 30, 255);
+            dl->AddCircle(c, (float)g.r * k, col, 0, 2.0f);
+            if (g.kind == RP_GUIDE_AVOID && g.s <= 0) dl->AddCircleFilled(c, (float)g.r * k, IM_COL32(190, 30, 30, 50));
+            dl->AddText(ImVec2(c.x - 4, c.y - 7), col, g.kind == RP_GUIDE_PREFER ? "+" : "x");
+        }
+    }
+    if (g_has_a) { ImVec2 c = P(g_a.x, g_a.z); dl->AddCircleFilled(c, 6 * paper::S(), IM_COL32(30, 120, 30, 255)); dl->AddText(ImVec2(c.x + 7, c.y - 7), paper::kInk, "A"); }
+    if (g_has_b) { ImVec2 c = P(g_b.x, g_b.z); dl->AddCircleFilled(c, 6 * paper::S(), IM_COL32(170, 30, 30, 255)); dl->AddText(ImVec2(c.x + 7, c.y - 7), paper::kInk, "B"); }
+    double me[3];
+    uintptr_t site = g_site.load();
+    if (site && ml->PlayerPos(site, me)) {
+        ImVec2 c = P(me[0], me[2]);
+        dl->AddCircle(c, 5 * paper::S(), IM_COL32(255, 255, 255, 255), 0, 2.0f);
+        dl->AddCircleFilled(c, 2.5f * paper::S(), IM_COL32(0, 0, 0, 255));
+    }
+
+    // the cursor: coordinates and the tool's preview circle
+    if (hovered) {
+        ImVec2 m = ImGui::GetIO().MousePos;
+        double x, z;
+        W(m, &x, &z);
+        if (g_tool == T_PREFER || g_tool == T_AVOID)
+            dl->AddCircle(m, g_new_r * k, IM_COL32(0, 0, 0, 120), 0, 1.0f);
+        char t[48];
+        snprintf(t, sizeof t, "%.0f, %.0f", x, z);
+        dl->AddText(ImVec2(o.x + 6, o.y + side - 20 * paper::S()), paper::kInk, t);
+
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+            switch (g_tool) {
+                case T_START: g_a = { x, z }; g_has_a = true; break;
+                case T_END: g_b = { x, z }; g_has_b = true; break;
+                case T_VIA: AddGuide(RP_GUIDE_VIA, x, z); break;
+                case T_PREFER: AddGuide(RP_GUIDE_PREFER, x, z); break;
+                case T_AVOID: AddGuide(RP_GUIDE_AVOID, x, z); break;
+                case T_ERASE: EraseNearest(x, z, 20.0 / k + 40); break;
+            }
+        }
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) EraseNearest(x, z, 20.0 / k + 40);
+        float wheel = ImGui::GetIO().MouseWheel;
+        if (wheel != 0) {                   // zoom around the cursor
+            float nz = fminf(fmaxf(g_zoom * (wheel > 0 ? 1.25f : 0.8f), 1.0f), 16.0f);
+            double nview = g_ov.size / nz;
+            g_panx = (float)(x - (m.x - o.x - side * 0.5f) * nview / side - g_ov.cx);
+            g_panz = (float)(z + (m.y - o.y - side * 0.5f) * nview / side - g_ov.cz);
+            g_zoom = nz;
+        }
+        if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) {
+            ImVec2 d = ImGui::GetIO().MouseDelta;
+            g_panx -= d.x / k; g_panz += d.y / k;
+        }
+    }
+    dl->PopClipRect();
+    dl->AddRect(o, ImVec2(o.x + side, o.y + side), paper::kRule);
 }
 
 static void DrawProfile(ImVec2 size) {
@@ -212,10 +489,33 @@ static void DrawProfile(ImVec2 size) {
     auto P = [&](double ch, double h) {
         return ImVec2(o.x + 6 + (float)(ch / L) * (size.x - 12), o.y + size.y - 6 - (float)((h - lo) / span) * (size.y - 12));
     };
+    for (size_t i = 0; i + 1 < st.size(); i++) {   // cut / fill filled between the lines
+        ImVec2 t0 = P(st[i].station, st[i].terrain), t1 = P(st[i + 1].station, st[i + 1].terrain);
+        ImVec2 g0 = P(st[i].station, st[i].grade), g1 = P(st[i + 1].station, st[i + 1].grade);
+        ImU32 c = DeltaColour(0.5 * (st[i].delta + st[i + 1].delta));
+        ImVec4 v = ImGui::ColorConvertU32ToFloat4(c); v.w = 0.35f;
+        dl->AddQuadFilled(t0, t1, g1, g0, ImGui::ColorConvertFloat4ToU32(v));
+    }
     for (size_t i = 0; i + 1 < st.size(); i++) {
         dl->AddLine(P(st[i].station, st[i].terrain), P(st[i + 1].station, st[i + 1].terrain), IM_COL32(120, 85, 40, 255), 1.5f);
         dl->AddLine(P(st[i].station, st[i].grade), P(st[i + 1].station, st[i + 1].grade), paper::kRed, 2.0f);
     }
+    ImVec2 m = ImGui::GetIO().MousePos;
+    if (ImGui::IsItemHovered() && m.x > o.x + 6) {   // the stake under the cursor
+        double ch = (m.x - o.x - 6) / (size.x - 12) * L;
+        size_t best = 0;
+        for (size_t i = 1; i < st.size(); i++) if (fabs(st[i].station - ch) < fabs(st[best].station - ch)) best = i;
+        ImVec2 a = P(st[best].station, lo), b = P(st[best].station, hi);
+        dl->AddLine(ImVec2(a.x, o.y + 2), ImVec2(b.x, o.y + size.y - 2), IM_COL32(0, 0, 0, 120));
+        ImGui::SetTooltip("E%zu  +%.0f m\nterreno %.2f  greide %.2f\n%s %.2f m", best, st[best].station, st[best].terrain,
+                          st[best].grade, st[best].delta < 0 ? "corte" : "aterro", fabs(st[best].delta));
+    }
+}
+
+static bool ToolButton(const char* label, int tool, float w) {
+    bool r = paper::Button(label, ImVec2(w, 0), g_tool == tool);
+    if (r) g_tool = tool;
+    return r;
 }
 
 static void OnFrame(uintptr_t site) {
@@ -225,13 +525,51 @@ static void OnFrame(uintptr_t site) {
     if (!ml->ImGui(&g)) return;
     paper::Begin(g);
     const float S = paper::S();
-    ImGui::SetNextWindowSize(ImVec2(520 * S, 860 * S), ImGuiCond_Always);
-    ImGui::SetNextWindowPos(ImVec2(40 * S, 80 * S), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin("##road_planner", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize)) {
+    ImGui::SetNextWindowSize(ImVec2(560 * S, 1000 * S), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(40 * S, 40 * S), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("##road_planner", nullptr, ImGuiWindowFlags_NoTitleBar)) {
         paper::Sheet();
         if (paper::Title("PLANEJADOR DE ESTRADAS", "Fechar")) { g_open = false; ml->FreeMouse(MOD, 0); }
         std::lock_guard<std::mutex> lk(g_mx);
+        double me[3];
+        uintptr_t st = g_site.load();
+        bool here = st && ml->PlayerPos(st, me) != 0;
 
+        // --- map
+        paper::Sub("Mini mapa");
+        static float area = 1024;
+        paper::Slider("##area", "Area do mapa (m)", &area, 256, 2048, "%.0f");
+        if (!g_ov.active && here) StartOverview(me[0], me[2], area);   // first time: read around the player
+        if (paper::Button("Ler mapa em volta de mim", ImVec2(260 * S, 0), false) && here) {
+            StartOverview(me[0], me[2], area); g_zoom = 1; g_panx = g_panz = 0;
+        }
+        ImGui::SameLine();
+        if (paper::Button("Recentrar", ImVec2(130 * S, 0), false)) { g_zoom = 1; g_panx = g_panz = 0; }
+        if (g_ov.active && g_ov.pending > 0)
+            ImGui::Text("lendo o relevo: %d de %d pontos", Overview::N * Overview::N - g_ov.pending, Overview::N * Overview::N);
+
+        const float tw = 84 * S;
+        ToolButton("Inicio", T_START, tw); ImGui::SameLine();
+        ToolButton("Fim", T_END, tw); ImGui::SameLine();
+        ToolButton("Passar", T_VIA, tw); ImGui::SameLine();
+        ToolButton("Preferir", T_PREFER, tw); ImGui::SameLine();
+        ToolButton("Evitar", T_AVOID, tw); ImGui::SameLine();
+        ToolButton("Apagar", T_ERASE, tw);
+        if (g_tool == T_PREFER || g_tool == T_AVOID) {
+            paper::Slider("##nr", "Raio (m)", &g_new_r, 10, 300, "%.0f");
+            if (g_tool == T_PREFER) paper::Slider("##ns", "Forca da preferencia", &g_new_s, 0.1f, 0.9f, "%.2f");
+            else {
+                ImGui::Checkbox("Proibido (senao so caro)", &g_new_forbid);
+                if (!g_new_forbid) paper::Slider("##ns", "Custo extra", &g_new_s, 0.1f, 0.9f, "%.2f");
+            }
+        }
+        DrawMiniMap(520 * S);
+        ImGui::TextDisabled("clique: marca  |  direito: apaga  |  roda: zoom  |  botao do meio: arrasta");
+        ImGui::Checkbox("Mostrar amostras", &g_show_samples);
+        ImGui::SameLine();
+        if (paper::Button("Limpar sugestoes", ImVec2(200 * S, 0), false)) g_guides.clear();
+
+        // --- weights
         paper::Sub("Pesos");
         paper::Slider("##bal", "Curta  <->  Menos terra", &g_balance, 0, 1, "%.2f");
         float gi = (float)(g_params.grade_ideal * 100), gm = (float)(g_params.grade_max * 100);
@@ -246,49 +584,64 @@ static void OnFrame(uintptr_t site) {
         if (paper::Slider("##cf", "Resolucao final (m)", &cf, 1, 16, "%.0f")) g_params.cell_fine = cf;
         if (paper::Slider("##sp", "Distancia entre estacas (m)", &sp, 5, 50, "%.0f")) g_params.station_spacing = sp;
 
-        paper::Sub("Pontos");
-        double p[3];
-        uintptr_t site_now = g_site.load();
-        bool here = site_now && ml->PlayerPos(site_now, p) != 0;
-        if (paper::Button("Inicio aqui", ImVec2(150 * S, 0), g_has_a) && here) { g_a = { p[0], p[2] }; g_has_a = true; }
+        // --- seed and run
+        paper::Sub("Semente e calculo");
+        ImGui::SetNextItemWidth(180 * S);
+        ImGui::InputScalar("Semente", ImGuiDataType_U64, &g_seed);
         ImGui::SameLine();
-        if (paper::Button("Fim aqui", ImVec2(150 * S, 0), g_has_b) && here) { g_b = { p[0], p[2] }; g_has_b = true; }
-        ImGui::Text("A %s  (%.0f, %.0f)    B %s  (%.0f, %.0f)", g_has_a ? "ok" : "--", g_a.x, g_a.z, g_has_b ? "ok" : "--", g_b.x, g_b.z);
-
-        paper::Sub("Calcular");
+        ImGui::Checkbox("Nova a cada calculo", &g_seed_random);
         if (paper::Button("Planejar", ImVec2(150 * S, 0), false)) StartPlan();
         ImGui::SameLine();
-        if (paper::Button("Outra alternativa", ImVec2(200 * S, 0), false)) { g_seed++; StartPlan(); }
+        if (paper::Button("Outra alternativa", ImVec2(200 * S, 0), false)) { g_seed++; g_seed_random = false; StartPlan(); }
         char val[32];
         snprintf(val, sizeof val, "%.0f %%", g_progress * 100);
         paper::Gauge("Progresso", g_progress, val, paper::kInk);
-        ImGui::TextWrapped("%s  (semente %llu)", g_status, (unsigned long long)g_seed);
+        ImGui::TextWrapped("%s", g_status);
+        ImGui::TextDisabled("mesma semente + mesmos pontos e pesos + mesmo terreno = mesmo resultado");
 
-        paper::Sub("Planta");
-        DrawPlan(ImVec2(480 * S, 260 * S));
+        // --- result
         paper::Sub("Perfil (terreno marrom, greide vermelho)");
-        DrawProfile(ImVec2(480 * S, 120 * S));
+        DrawProfile(ImVec2(520 * S, 130 * S));
         if (g_snap.done)
-            ImGui::Text("%.0f m   corte %.0f m3   aterro %.0f m3   rampa max %.1f %%   %zu estacas",
-                        g_snap.length, g_snap.cut, g_snap.fill, g_snap.max_grade * 100, g_snap.stakes.size());
+            ImGui::Text("semente %llu: %.0f m | corte %.0f m3 | aterro %.0f m3 | rampa max %.1f %% | %zu estacas",
+                        (unsigned long long)g_snap.seed, g_snap.length, g_snap.cut, g_snap.fill, g_snap.max_grade * 100, g_snap.stakes.size());
+
+        // --- project
+        paper::Sub("Projeto");
+        ImGui::SetNextItemWidth(200 * S);
+        ImGui::InputText("##proj", g_project, sizeof g_project);
+        ImGui::SameLine();
+        if (paper::Button("Salvar", ImVec2(110 * S, 0), false)) { g_io = 1; g_cv.notify_all(); }
+        ImGui::SameLine();
+        if (paper::Button("Carregar", ImVec2(110 * S, 0), false)) { g_io = 2; g_cv.notify_all(); }
     }
     ImGui::End();
 }
 
-// ------------------------------------------------------------------ keys
+// ------------------------------------------------------------------ keys (on foot / in a machine)
 static void OnTick(uintptr_t site) {
     g_site = site;
     if (ml->KeyPressed(MOD, "panel")) { g_open = !g_open; ml->FreeMouse(MOD, g_open ? 1 : 0); }
     double p[3];
-    if (ml->KeyPressed(MOD, "set start") && ml->PlayerPos(site, p)) {
+    struct { const char* key; int what; const char* note; } keys[] = {
+        { "set start", 0, "inicio marcado" }, { "set end", 1, "fim marcado" },
+        { "add via", 2, "ponto obrigatorio adicionado" }, { "add prefer", 3, "ponto de preferencia adicionado" },
+        { "add avoid", 4, "area a evitar adicionada" }, { "remove guide", 5, "sugestao mais proxima removida" },
+    };
+    for (auto& k : keys) {
+        if (!ml->KeyPressed(MOD, k.key) || !ml->PlayerPos(site, p)) continue;
         std::lock_guard<std::mutex> lk(g_mx);
-        g_a = { p[0], p[2] }; g_has_a = true;
-        ml->Toast("Road planner: inicio marcado");
-    }
-    if (ml->KeyPressed(MOD, "set end") && ml->PlayerPos(site, p)) {
-        std::lock_guard<std::mutex> lk(g_mx);
-        g_b = { p[0], p[2] }; g_has_b = true;
-        ml->Toast("Road planner: fim marcado");
+        switch (k.what) {
+            case 0: g_a = { p[0], p[2] }; g_has_a = true; break;
+            case 1: g_b = { p[0], p[2] }; g_has_b = true; break;
+            case 2: AddGuide(RP_GUIDE_VIA, p[0], p[2]); break;
+            case 3: AddGuide(RP_GUIDE_PREFER, p[0], p[2]); break;
+            case 4: AddGuide(RP_GUIDE_AVOID, p[0], p[2]); break;
+            case 5: EraseNearest(p[0], p[2], 1e9); break;
+        }
+        char t[96];
+        snprintf(t, sizeof t, "Road planner: %s", k.note);
+        ml->Toast(t);
     }
     if (ml->KeyPressed(MOD, "plan")) { std::lock_guard<std::mutex> lk(g_mx); StartPlan(); }
 }
@@ -296,6 +649,7 @@ static void OnTick(uintptr_t site) {
 BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID) {
     if (why == DLL_PROCESS_DETACH) { g_quit = true; return TRUE; }
     if (why != DLL_PROCESS_ATTACH) return TRUE;
+    g_self = h;
     DisableThreadLibraryCalls(h);
     if (!(ml = MLBind())) return TRUE;
     rp_params_default(&g_params);
@@ -308,6 +662,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID) {
         ml->LuauFunction(MOD, "roadplanner", "status", &L_status);
         ml->LuauFunction(MOD, "roadplanner", "stake_count", &L_stake_count);
         ml->LuauFunction(MOD, "roadplanner", "stake", &L_stake);
+        ml->LuauFunction(MOD, "roadplanner", "points", &L_points);
         ml->LuauFunction(MOD, "roadplanner", "width", &L_width);
     } else {
         ml->Log(MOD, "loader sem API Luau (precisa da 2.3.0+): nada vai amostrar o terreno");

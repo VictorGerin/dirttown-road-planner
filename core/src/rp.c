@@ -76,6 +76,10 @@ struct rp_planner {
     rp_vec2* st_pos; double* st_ch; int* st_sample; int nst;
 
     rp_result res;
+
+    /* user guides (PREFER / AVOID only) */
+    rp_guide* guides; int ng;
+    double hscale;                     /* heuristic factor: w_dist * (1 - strongest prefer discount) */
 };
 
 static int64_t hkey(double x, double z, double q) {
@@ -323,6 +327,35 @@ static hitem heap_pop(heap* h) {
 
 static double dir_angle(int d) { return atan2((double)DZ[d], (double)DX[d]); }
 
+/* ------------------------------------------------------------------ guides */
+static int forbidden_at(const rp_planner* pl, double x, double z) {
+    for (int i = 0; i < pl->ng; i++) {
+        const rp_guide* g = &pl->guides[i];
+        if (g->kind != RP_GUIDE_AVOID || g->strength > 0) continue;
+        double dx = x - g->x, dz = z - g->z;
+        if (dx * dx + dz * dz < g->radius * g->radius) return 1;
+    }
+    return 0;
+}
+
+/* prefer: multiply by (1 - discount); avoid (soft): add per metre. Measured at the step's middle. */
+static double guide_adjust(const rp_planner* pl, double c, double mx, double mz, double len) {
+    for (int i = 0; i < pl->ng; i++) {
+        const rp_guide* g = &pl->guides[i];
+        if (g->radius <= 0) continue;
+        double d = hypot(mx - g->x, mz - g->z);
+        if (d >= g->radius) continue;
+        double t = 1.0 - d / g->radius;
+        if (g->kind == RP_GUIDE_PREFER) {
+            double f = fmin(fmax(g->strength, 0.0), 0.9) * fmin(1.0, 2.0 * t); /* full in the inner half */
+            c *= 1.0 - f;
+        } else if (g->kind == RP_GUIDE_AVOID && g->strength > 0) {
+            c += g->strength * len * t;
+        }
+    }
+    return c;
+}
+
 /* cost of one step u -> v, arriving with direction d, after direction pd (-1: none) */
 static double edge_cost(const rp_planner* pl, const sample* su, const sample* sv, double soil_u, double soil_v,
                         int d, int pd, double* out_len) {
@@ -363,6 +396,8 @@ static double edge_cost(const rp_planner* pl, const sample* su, const sample* sv
 
     /* bad ground (rock, mud): extra per metre */
     if (soil > 1.0) c += p->w_soil * len * (soil - 1.0);
+
+    if (pl->ng) c = guide_adjust(pl, c, 0.5 * (su->x + sv->x), 0.5 * (su->z + sv->z), len);
 
     if (out_len) *out_len = len;
     return c;
@@ -416,7 +451,7 @@ static int run_astar(rp_planner* pl, double* out_cost) {
     g[s0] = 0;
     {
         const sample* st = &pl->s[pl->node_sample[pl->start_node]];
-        heap_push(&h, pl->p.w_dist * hypot(goal->x - st->x, goal->z - st->z), s0);
+        heap_push(&h, pl->hscale * hypot(goal->x - st->x, goal->z - st->z), s0);
     }
     /* tiny random tie-break so equal-cost alternatives differ by seed */
     uint64_t tie = pl->rng ^ 0xA5A5A5A5ull;
@@ -440,6 +475,9 @@ static int run_astar(rp_planner* pl, double* out_cost) {
             if (v < 0) continue;
             int sv_id = pl->node_sample[v];
             const sample* sv = &pl->s[sv_id];
+            if (pl->ng && v != pl->goal_node &&
+                (forbidden_at(pl, sv->x, sv->z) || forbidden_at(pl, 0.5 * (su->x + sv->x), 0.5 * (su->z + sv->z))))
+                continue;
             double c = edge_cost(pl, su, sv, soil_u, pl->soil[sv_id], d, pd, NULL);
             c += crossing_cost(pl, gx, gz, d, su, sv);
             int ns = v * (NDIR + 1) + d;
@@ -447,7 +485,7 @@ static int run_astar(rp_planner* pl, double* out_cost) {
             if (ng < g[ns] && !closed[ns]) {
                 g[ns] = ng;
                 parent[ns] = st;
-                double hcost = pl->p.w_dist * hypot(goal->x - sv->x, goal->z - sv->z);
+                double hcost = pl->hscale * hypot(goal->x - sv->x, goal->z - sv->z);
                 double eps = rng_unit(&tie) * 1e-6 * pl->cell;
                 if (!heap_push(&h, ng + hcost + eps, ns)) goto out;
             }
@@ -653,9 +691,21 @@ static void finish(rp_planner* pl) {
 }
 
 /* ------------------------------------------------------------------ public */
-rp_planner* rp_create(const rp_params* p, rp_vec2 a, rp_vec2 b) {
+rp_planner* rp_create(const rp_params* p, rp_vec2 a, rp_vec2 b) { return rp_create_guided(p, a, b, NULL, 0); }
+
+rp_planner* rp_create_guided(const rp_params* p, rp_vec2 a, rp_vec2 b, const rp_guide* g, int ng) {
     rp_planner* pl = (rp_planner*)calloc(1, sizeof *pl);
     if (!pl) return NULL;
+    double strongest = 0;
+    if (ng > 0) {
+        pl->guides = (rp_guide*)malloc(sizeof(rp_guide) * (size_t)ng);
+        if (!pl->guides) { free(pl); return NULL; }
+        for (int i = 0; i < ng; i++) {
+            if (g[i].kind == RP_GUIDE_VIA) continue;
+            pl->guides[pl->ng++] = g[i];
+            if (g[i].kind == RP_GUIDE_PREFER) strongest = fmax(strongest, fmin(fmax(g[i].strength, 0.0), 0.9));
+        }
+    }
     pl->p = *p;
     if (pl->p.cell_fine <= 0) pl->p.cell_fine = 4;
     if (pl->p.cell_coarse < pl->p.cell_fine) pl->p.cell_coarse = pl->p.cell_fine;
@@ -668,6 +718,17 @@ rp_planner* rp_create(const rp_params* p, rp_vec2 a, rp_vec2 b) {
     double m = fmax(pl->p.margin * L, 2 * pl->p.cell_coarse);
     pl->bx0 = fmin(a.x, b.x) - m; pl->bx1 = fmax(a.x, b.x) + m;
     pl->bz0 = fmin(a.z, b.z) - m; pl->bz1 = fmax(a.z, b.z) + m;
+    /* the road can be drawn to a preferred spot near this segment: take it into the area */
+    for (int i = 0; i < pl->ng; i++) {
+        const rp_guide* q = &pl->guides[i];
+        if (q->kind != RP_GUIDE_PREFER) continue;
+        double mx = 0.5 * (a.x + b.x), mz = 0.5 * (a.z + b.z);
+        if (hypot(q->x - mx, q->z - mz) > 0.5 * L + m + q->radius) continue;
+        double r = q->radius + p->cell_coarse;
+        pl->bx0 = fmin(pl->bx0, q->x - r); pl->bx1 = fmax(pl->bx1, q->x + r);
+        pl->bz0 = fmin(pl->bz0, q->z - r); pl->bz1 = fmax(pl->bz1, q->z + r);
+    }
+    pl->hscale = pl->p.w_dist * (1.0 - strongest);
     pl->cell = pl->p.cell_coarse;
     pl->level = 0;
     pl->corr_mult = 1.0;
@@ -684,6 +745,7 @@ void rp_destroy(rp_planner* pl) {
     free(pl->path); free(pl->path_relief); free(pl->cpath); free(pl->crelief);
     free(pl->st_pos); free(pl->st_ch); free(pl->st_sample);
     free(pl->res.stakes);
+    free(pl->guides);
     free(pl);
 }
 
@@ -793,4 +855,143 @@ const rp_result* rp_get_result(const rp_planner* pl) { return &pl->res; }
 int rp_samples(const rp_planner* pl, const double** xyzh) {
     *xyzh = (const double*)pl->s;
     return pl->ns;
+}
+
+/* ================================================================== route */
+#define RP_SEG_SHIFT 22                 /* request id = segment << 22 | local id (4M samples a segment) */
+
+struct rp_route {
+    rp_params p;
+    rp_vec2* pts; int npts;            /* A, vias..., B */
+    rp_guide* guides; int ng;
+    rp_planner** seg; int nseg, cur;
+    rp_status st;
+    rp_result res;
+    char text[200];
+};
+
+static void route_text(rp_route* r) {
+    if (r->st == RP_DONE)
+        snprintf(r->text, sizeof r->text, "pronto: %.0f m, corte %.0f m3, aterro %.0f m3", r->res.length, r->res.cut, r->res.fill);
+    else if (r->cur < r->nseg && r->seg[r->cur]) {
+        if (r->nseg > 1) snprintf(r->text, sizeof r->text, "trecho %d/%d: %s", r->cur + 1, r->nseg, rp_status_text(r->seg[r->cur]));
+        else snprintf(r->text, sizeof r->text, "%s", rp_status_text(r->seg[r->cur]));
+    }
+}
+
+static int route_open_segment(rp_route* r) {
+    rp_params p = r->p;
+    p.seed = r->p.seed + (uint64_t)r->cur * 1000003ull;
+    r->seg[r->cur] = rp_create_guided(&p, r->pts[r->cur], r->pts[r->cur + 1], r->guides, r->ng);
+    if (!r->seg[r->cur]) { r->st = RP_FAILED; snprintf(r->text, sizeof r->text, "sem memoria"); return 0; }
+    r->st = rp_status_of(r->seg[r->cur]);
+    route_text(r);
+    return 1;
+}
+
+rp_route* rp_route_create(const rp_params* p, rp_vec2 a, rp_vec2 b, const rp_guide* g, int ng) {
+    rp_route* r = (rp_route*)calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->p = *p;
+    int nvia = 0;
+    for (int i = 0; i < ng; i++) nvia += g[i].kind == RP_GUIDE_VIA;
+    r->pts = (rp_vec2*)malloc(sizeof(rp_vec2) * (size_t)(nvia + 2));
+    r->guides = ng ? (rp_guide*)malloc(sizeof(rp_guide) * (size_t)ng) : NULL;
+    r->seg = (rp_planner**)calloc((size_t)(nvia + 1), sizeof(rp_planner*));
+    if (!r->pts || (ng && !r->guides) || !r->seg) { rp_route_destroy(r); return NULL; }
+    if (ng) memcpy(r->guides, g, sizeof(rp_guide) * (size_t)ng);
+    r->ng = ng;
+    r->pts[r->npts++] = a;
+    for (int i = 0; i < ng; i++) if (g[i].kind == RP_GUIDE_VIA) { rp_vec2 v = { g[i].x, g[i].z }; r->pts[r->npts++] = v; }
+    r->pts[r->npts++] = b;
+    r->nseg = r->npts - 1;
+    route_open_segment(r);
+    return r;
+}
+
+void rp_route_destroy(rp_route* r) {
+    if (!r) return;
+    if (r->seg) for (int i = 0; i < r->nseg; i++) rp_destroy(r->seg[i]);
+    free(r->seg); free(r->pts); free(r->guides);
+    free(r->res.path); free(r->res.stakes);
+    free(r);
+}
+
+rp_status rp_route_status(const rp_route* r) { return r->st; }
+const char* rp_route_text(const rp_route* r) { return r->text; }
+int rp_route_segments(const rp_route* r) {
+    int n = 0;
+    for (int i = 0; i < r->nseg; i++) n += r->seg[i] != NULL;
+    return n;
+}
+const rp_planner* rp_route_segment(const rp_route* r, int i) { return i >= 0 && i < r->nseg ? r->seg[i] : NULL; }
+
+double rp_route_progress(const rp_route* r) {
+    if (r->st == RP_DONE) return 1.0;
+    double inner = r->cur < r->nseg && r->seg[r->cur] ? rp_progress(r->seg[r->cur]) : 0;
+    return (r->cur + inner) / r->nseg;
+}
+
+int rp_route_requests(rp_route* r, rp_request* out, int max) {
+    if (r->st != RP_SAMPLING || r->cur >= r->nseg) return 0;
+    int n = rp_requests(r->seg[r->cur], out, max);
+    for (int i = 0; i < n; i++) out[i].id |= r->cur << RP_SEG_SHIFT;
+    return n;
+}
+
+void rp_route_supply(rp_route* r, int id, double height, double soil) {
+    int seg = id >> RP_SEG_SHIFT;
+    if (seg != r->cur || r->cur >= r->nseg) return;
+    rp_supply(r->seg[seg], id & ((1 << RP_SEG_SHIFT) - 1), height, soil);
+    r->st = rp_status_of(r->seg[seg]);
+    route_text(r);
+}
+
+static void route_join(rp_route* r) {
+    rp_result* o = &r->res;
+    int np = 0, ns = 0;
+    for (int i = 0; i < r->nseg; i++) {
+        const rp_result* q = rp_get_result(r->seg[i]);
+        np += q->path_count; ns += q->stake_count;
+    }
+    o->path = (rp_vec2*)malloc(sizeof(rp_vec2) * (size_t)np);
+    o->stakes = (rp_stake*)malloc(sizeof(rp_stake) * (size_t)ns);
+    if (!o->path || !o->stakes) { r->st = RP_FAILED; return; }
+    double ch0 = 0;
+    for (int i = 0; i < r->nseg; i++) {
+        const rp_result* q = rp_get_result(r->seg[i]);
+        for (int k = i ? 1 : 0; k < q->path_count; k++) o->path[o->path_count++] = q->path[k];   /* skip the shared via */
+        for (int k = i ? 1 : 0; k < q->stake_count; k++) {
+            rp_stake s = q->stakes[k];
+            s.station += ch0;
+            o->stakes[o->stake_count++] = s;
+        }
+        ch0 += q->length;
+        o->length += q->length; o->cut += q->cut; o->fill += q->fill; o->cost += q->cost;
+        o->samples += q->samples; o->reexpansions += q->reexpansions;
+        if (q->max_grade > o->max_grade) o->max_grade = q->max_grade;
+        if (i == 0) { o->levels = q->levels; memcpy(o->level, q->level, sizeof o->level); }
+    }
+}
+
+rp_status rp_route_step(rp_route* r) {
+    if (r->st != RP_READY || r->cur >= r->nseg) return r->st;
+    rp_status s = rp_step(r->seg[r->cur]);
+    if (s == RP_FAILED) {
+        r->st = RP_FAILED;
+        snprintf(r->text, sizeof r->text, "trecho %d/%d: %s", r->cur + 1, r->nseg, rp_status_text(r->seg[r->cur]));
+        return r->st;
+    }
+    if (s == RP_DONE) {
+        if (r->cur + 1 < r->nseg) { r->cur++; route_open_segment(r); return r->st; }
+        route_join(r);
+        if (r->st != RP_FAILED) r->st = RP_DONE;
+    } else r->st = s;
+    route_text(r);
+    return r->st;
+}
+
+const rp_result* rp_route_result(const rp_route* r) {
+    if (r->st == RP_DONE) return &r->res;
+    return r->cur < r->nseg && r->seg[r->cur] ? rp_get_result(r->seg[r->cur]) : &r->res;
 }

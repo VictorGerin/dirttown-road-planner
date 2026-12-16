@@ -2,6 +2,7 @@
  *
  *   rp_sim [--seed N] [--alts K] [--balance 0..1] [--gmax 0.12] [--coarse 32] [--fine 4]
  *          [--ax X --az Z --bx X --bz Z] [--budget 300] [--terrain T] [--out DIR]
+ *          [--via X,Z]... [--prefer X,Z,R,S]... [--avoid X,Z,R[,S]]...   (S: prefer 0..0.9; avoid 0 = proibido)
  *
  * Writes, per alternative (seed, seed+1, ...):
  *   DIR/plan_<seed>.bmp     hillshade, samples coloured by level, the road in red, stakes in white
@@ -89,6 +90,8 @@ int main(int argc, char** argv) {
     uint32_t tseed = 7;
     rp_vec2 a = { 80, 120 }, b = { 930, 900 };
     const char* out = "out";
+    rp_guide guides[64];
+    int ng = 0;
     for (int i = 1; i + 1 < argc; i += 2) {
         const char* k = argv[i]; const char* v = argv[i + 1];
         if (!strcmp(k, "--seed")) p.seed = strtoull(v, 0, 10);
@@ -108,6 +111,14 @@ int main(int argc, char** argv) {
         else if (!strcmp(k, "--bx")) b.x = atof(v);
         else if (!strcmp(k, "--bz")) b.z = atof(v);
         else if (!strcmp(k, "--out")) out = v;
+        else if ((!strcmp(k, "--via") || !strcmp(k, "--prefer") || !strcmp(k, "--avoid")) && ng < 64) {
+            rp_guide g = { 0 };
+            g.kind = !strcmp(k, "--via") ? RP_GUIDE_VIA : !strcmp(k, "--prefer") ? RP_GUIDE_PREFER : RP_GUIDE_AVOID;
+            g.strength = g.kind == RP_GUIDE_PREFER ? 0.6 : 0.0;
+            g.radius = 40;
+            sscanf(v, "%lf,%lf,%lf,%lf", &g.x, &g.z, &g.radius, &g.strength);
+            guides[ng++] = g;
+        }
         else { fprintf(stderr, "opcao desconhecida: %s\n", k); return 2; }
     }
     if (balance >= 0) rp_params_balance(&p, balance);
@@ -121,23 +132,23 @@ int main(int argc, char** argv) {
     uint64_t seed0 = p.seed;
     for (int alt = 0; alt < alts; alt++) {
         p.seed = seed0 + (uint64_t)alt;
-        rp_planner* pl = rp_create(&p, a, b);
+        rp_route* pl = rp_route_create(&p, a, b, guides, ng);
         rp_request* req = (rp_request*)malloc(sizeof(rp_request) * (size_t)budget);
         int ticks = 0;
-        while (rp_status_of(pl) == RP_SAMPLING || rp_status_of(pl) == RP_READY) {
-            int n = rp_requests(pl, req, budget); /* one game tick answers `budget` heights */
+        while (rp_route_status(pl) == RP_SAMPLING || rp_route_status(pl) == RP_READY) {
+            int n = rp_route_requests(pl, req, budget); /* one game tick answers `budget` heights */
             for (int i = 0; i < n; i++)
-                rp_supply(pl, req[i].id, sim_height(&T, req[i].x, req[i].z), sim_soil(&T, req[i].x, req[i].z));
+                rp_route_supply(pl, req[i].id, sim_height(&T, req[i].x, req[i].z), sim_soil(&T, req[i].x, req[i].z));
             if (n) ticks++;
-            rp_step(pl);
+            rp_route_step(pl);
         }
         free(req);
-        if (rp_status_of(pl) != RP_DONE) {
-            printf("%5llu | falhou: %s\n", (unsigned long long)p.seed, rp_status_text(pl));
-            rp_destroy(pl);
+        if (rp_route_status(pl) != RP_DONE) {
+            printf("%5llu | falhou: %s\n", (unsigned long long)p.seed, rp_route_text(pl));
+            rp_route_destroy(pl);
             continue;
         }
-        const rp_result* r = rp_get_result(pl);
+        const rp_result* r = rp_route_result(pl);
         printf("%5llu | %9.0f m | %8.0f | %9.0f | %8.1f %% | %8d | %5d | %.0f\n", (unsigned long long)p.seed, r->length,
                r->cut, r->fill, r->max_grade * 100, r->samples, ticks, r->cost);
 
@@ -145,14 +156,23 @@ int main(int argc, char** argv) {
         /* plan */
         image im = img_new(MAP, MAP);
         memcpy(im.px, base.px, (size_t)MAP * MAP * 3);
-        const double* s;
-        int ns = rp_samples(pl, &s);
         static const int lc[6][3] = { { 255, 255, 0 }, { 0, 220, 255 }, { 255, 120, 255 }, { 120, 255, 120 }, { 255, 160, 0 }, { 0, 0, 255 } };
-        for (int i = 0; i < ns; i++) {
-            int lv = (int)s[i * 4 + 3];
-            if (lv < 0) continue;
-            const int* c = lc[lv % 6];
-            img_dot(&im, (int)s[i * 4], (int)s[i * 4 + 1], lv == 0 ? 2 : 1, c[0], c[1], c[2]);
+        for (int sg = 0; sg < rp_route_segments(pl); sg++) {
+            const double* s;
+            int ns = rp_samples(rp_route_segment(pl, sg), &s);
+            for (int i = 0; i < ns; i++) {
+                int lv = (int)s[i * 4 + 3];
+                if (lv < 0) continue;
+                const int* c = lc[lv % 6];
+                img_dot(&im, (int)s[i * 4], (int)s[i * 4 + 1], lv == 0 ? 2 : 1, c[0], c[1], c[2]);
+            }
+        }
+        for (int gi = 0; gi < ng; gi++) {   /* guides: via black ring, prefer green circle, avoid red circle */
+            const rp_guide* g = &guides[gi];
+            int cr = g->kind == RP_GUIDE_AVOID ? 220 : 0, cg = g->kind == RP_GUIDE_PREFER ? 200 : 0;
+            double rad = g->kind == RP_GUIDE_VIA ? 9 : g->radius;
+            for (int t = 0; t < 360; t++)
+                img_dot(&im, (int)(g->x + rad * cos(t * 0.01745)), (int)(g->z + rad * sin(t * 0.01745)), 1, cr, cg, 0);
         }
         for (int i = 0; i + 1 < r->path_count; i++)
             img_line(&im, r->path[i].x, r->path[i].z, r->path[i + 1].x, r->path[i + 1].z, 2, 230, 30, 30);
@@ -200,7 +220,7 @@ int main(int argc, char** argv) {
             for (int l = 0; l < r->levels; l++) printf("  %.0fm:%d nos", r->level[l].cell, r->level[l].nodes);
             printf("\n");
         }
-        rp_destroy(pl);
+        rp_route_destroy(pl);
     }
     free(base.px);
     return 0;

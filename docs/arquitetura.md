@@ -32,8 +32,10 @@ sequenceDiagram
 
 | Parte | Arquivo | Thread | Faz |
 |---|---|---|---|
-| Núcleo | `core/src/rp.c` | qualquer | amostragem, A\*, corredor, greide (DP), estacas. Não conhece o jogo |
-| Ponte Luau | `mod/src/road_planner.cpp` | a dos scripts | `roadplanner.requests/supply/status/stake_count/stake/width` |
+| Núcleo | `core/src/rp.c` | qualquer | amostragem, A\*, corredor, greide (DP), estacas, sugestões; `rp_route` junta os trechos entre pontos obrigatórios. Não conhece o jogo |
+| Ponte Luau | `mod/src/road_planner.cpp` | a dos scripts | `roadplanner.requests/supply/status/stake_count/stake/points/width` |
+| Mini mapa | idem, `Overview` | a dos scripts / desenho | grade 96 × 96 de alturas (ids negativos na mesma fila, com prioridade) |
+| Projeto | idem, `SaveProject/LoadProject` | cálculo | arquivo texto em `projects\` (fora das threads do jogo) |
 | Cálculo | idem, `Worker()` | própria | roda `rp_step` (A\*, DP) fora das threads do jogo |
 | Painel | idem, `OnFrame()` | desenho | sliders, planta, perfil, totais |
 | Teclas | idem, `OnTick()` | principal | início, fim, painel, calcular |
