@@ -1,0 +1,55 @@
+# Arquitetura
+
+A altura do terreno só é acessível pelo Luau (`terrain.height`); a DLL não tem função de terreno. Por isso o
+cálculo pesado fica em C e o Luau só "lê o chão" para ele.
+
+```mermaid
+sequenceDiagram
+    participant J as Jogador
+    participant D as DLL (C/C++)
+    participant W as Thread de calculo
+    participant L as Script Luau (maquina)
+    participant T as Terreno do jogo
+
+    J->>D: Ctrl+J / Ctrl+K (inicio, fim) e Ctrl+L ou "Planejar"
+    D->>D: rp_create: grade grossa com jitter, fila de pedidos
+    loop cada tick (60/s)
+        L->>D: roadplanner.requests(300)
+        D-->>L: {id, x, z, ...}
+        L->>T: terrain.height(x, z), terrain.material(...)
+        L->>D: roadplanner.supply(id, h, solo)
+    end
+    D->>W: todas as alturas chegaram (RP_READY)
+    W->>W: A* no nivel; corredor; proximo nivel (ou estacas e greide)
+    W-->>D: caminho, estacas, totais
+    D-->>J: painel ImGui (planta, perfil, sliders)
+    L->>D: roadplanner.stake(i)
+    L-->>J: loader.marker (estacas 3D), loader.gauge (corte/aterro aqui)
+    J->>L: Ctrl+U (host): terrain.flatten estaca por estaca
+```
+
+## Partes
+
+| Parte | Arquivo | Thread | Faz |
+|---|---|---|---|
+| Núcleo | `core/src/rp.c` | qualquer | amostragem, A\*, corredor, greide (DP), estacas. Não conhece o jogo |
+| Ponte Luau | `mod/src/road_planner.cpp` | a dos scripts | `roadplanner.requests/supply/status/stake_count/stake/width` |
+| Cálculo | idem, `Worker()` | própria | roda `rp_step` (A\*, DP) fora das threads do jogo |
+| Painel | idem, `OnFrame()` | desenho | sliders, planta, perfil, totais |
+| Teclas | idem, `OnTick()` | principal | início, fim, painel, calcular |
+| Script | `mod/road_planner/scripts/road_planner.luau` | `step` e `render` | amostra o terreno, desenha estacas, terraplena |
+
+## Concorrência
+
+- Um único `std::mutex` protege o planejador.
+- A thread de cálculo só segura o lock enquanto calcula, e só calcula quando **todas** as alturas pedidas chegaram.
+  Nesse intervalo não há pedido aberto, então o Luau não perde nada.
+- As funções Luau usam `try_lock`: se a thread está calculando, devolvem vazio e o jogo não espera. Uma altura não
+  entregue continua aberta e é pedida de novo (rodízio).
+
+## Multiplayer
+
+- `terrain.height` e `loader.marker` funcionam em qualquer jogo.
+- `terrain.flatten` só tem efeito no **host**. O script confere `loader.is_host()` antes.
+- O plano é local a cada jogador. Para todos verem as mesmas estacas, todos precisam calcular com a mesma semente e
+  os mesmos pesos. Uma ideia para depois é compartilhar o plano.

@@ -1,0 +1,153 @@
+/* rp.h - Road Planner core: a game-agnostic road layout planner.
+ *
+ * The planner never reads the terrain itself. It asks for heights through a request queue
+ * (rp_requests / rp_supply), so the same code runs in the offline simulator (heights from a
+ * synthetic function) and in the game (heights from Luau's terrain.height, one batch per tick).
+ *
+ * Flow (see docs/amostragem.md and docs/custo.md):
+ *   level 0: coarse jittered grid over the area between A and B  -> weighted A*
+ *   level n: finer grid (cell / 2) only inside a corridor around the previous path -> A* again
+ *   stop:    cell <= cell_fine, or the path cost changed less than stop_rel
+ *   grade:   stations every station_spacing along the path, heights requested, then a DP fits
+ *            the vertical alignment (min cut + fill under the max grade).
+ *
+ * Usage:
+ *   rp_params p; rp_params_default(&p);
+ *   rp_planner* pl = rp_create(&p, a, b);
+ *   while (rp_status_of(pl) != RP_DONE && != RP_FAILED) {
+ *       n = rp_requests(pl, req, 256);           // points that need a height
+ *       for each: rp_supply(pl, req[i].id, height(req[i].x, req[i].z), soil_factor);
+ *       rp_step(pl);                             // computes when every height is in
+ *   }
+ *   const rp_result* r = rp_get_result(pl);
+ *   rp_destroy(pl);
+ */
+#ifndef RP_H
+#define RP_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct { double x, z; } rp_vec2;
+
+typedef struct rp_params {
+    /* --- weights of the cost function (all >= 0) --- */
+    double w_dist;        /* length of the road                                   */
+    double w_earth;       /* cut + fill volume (normalised, see docs/custo.md)    */
+    double w_grade;       /* grades above grade_ideal                             */
+    double w_curve;       /* change of direction between steps                    */
+    double w_soil;        /* soil factor supplied with each height (rock, mud)    */
+
+    /* --- road geometry --- */
+    double grade_ideal;   /* fraction, 0.06 = 6 %: no grade penalty below it      */
+    double grade_max;     /* fraction: above it the step needs earthwork          */
+    double road_width;    /* metres                                               */
+
+    /* --- multi-resolution sampling --- */
+    double cell_coarse;   /* metres, level 0 grid                                 */
+    double cell_fine;     /* metres, stop refining at this cell size              */
+    double corridor;      /* corridor half width, in cells of the previous level  */
+    double margin;        /* extra area around A-B at level 0 (fraction of |AB|)  */
+    double jitter;        /* 0..1, how far a sample moves inside its cell         */
+    double relief_widen;  /* metres of relief between neighbours that doubles the corridor */
+    double stop_rel;      /* stop early when the cost changes less than this (0.01 = 1 %) */
+    double reexpand;      /* a level whose path cost rises more than this (0.25 = 25 %) over the
+                             previous level's means the coarse grid missed an obstacle: the level is
+                             redone with a corridor twice as wide (up to max_reexpand times)      */
+    int    max_reexpand;
+
+    /* --- vertical alignment --- */
+    double station_spacing; /* metres between stakes                              */
+    double grade_step;      /* metres, height resolution of the grade DP          */
+
+    uint64_t seed;        /* same seed -> same result; another seed -> an alternative */
+} rp_params;
+
+typedef enum {
+    RP_SAMPLING = 0,      /* waiting for heights (rp_requests has work)           */
+    RP_READY,             /* heights are in, rp_step will compute                 */
+    RP_DONE,
+    RP_FAILED
+} rp_status;
+
+typedef struct { int id; double x, z; } rp_request;
+
+typedef struct {
+    double station;       /* chainage along the road, metres                       */
+    double x, z;
+    double terrain;       /* ground height                                         */
+    double grade;         /* designed road height                                  */
+    double delta;         /* grade - terrain: > 0 fill, < 0 cut                    */
+} rp_stake;
+
+typedef struct {
+    double cell;          /* cell size of the level                                */
+    int    nodes;         /* active nodes (samples) in the level                   */
+    int    path_len;      /* path points                                           */
+    double cost;          /* path cost                                             */
+    double length;        /* path length, metres                                   */
+} rp_level_info;
+
+#define RP_MAX_LEVELS 12
+
+typedef struct {
+    /* final horizontal path (centre line), from A to B */
+    int      path_count;
+    rp_vec2* path;
+    /* stakes with the vertical alignment */
+    int       stake_count;
+    rp_stake* stakes;
+    /* totals */
+    double length;        /* metres */
+    double cut;           /* m3 (approx: delta * width * spacing) */
+    double fill;          /* m3 */
+    double max_grade;     /* fraction, of the designed grade line */
+    double cost;
+    int    samples;       /* heights asked in total */
+    int    reexpansions;  /* times a level was redone with a wider corridor */
+    int    levels;
+    rp_level_info level[RP_MAX_LEVELS];
+} rp_result;
+
+typedef struct rp_planner rp_planner;
+
+void        rp_params_default(rp_params* p);
+/* one slider: 0 = shortest road, 1 = least earthwork */
+void        rp_params_balance(rp_params* p, double balance);
+
+rp_planner* rp_create(const rp_params* p, rp_vec2 a, rp_vec2 b);
+void        rp_destroy(rp_planner* pl);
+
+rp_status   rp_status_of(const rp_planner* pl);
+/* 0..1, rough */
+double      rp_progress(const rp_planner* pl);
+/* text for a status line: "nivel 2 (8 m): 812/2400 amostras" */
+const char* rp_status_text(const rp_planner* pl);
+
+/* points that still need a height; returns how many were written (<= max). A request stays
+ * open until supplied; asking again returns the next ones (round robin), so a lost answer is
+ * asked again later. */
+int         rp_requests(rp_planner* pl, rp_request* out, int max);
+/* soil: cost factor of the ground there (1 = normal dirt, 0 = free, 3 = rock...). */
+void        rp_supply(rp_planner* pl, int id, double height, double soil);
+/* does the heavy work when the status is RP_READY; returns the new status. */
+rp_status   rp_step(rp_planner* pl);
+
+/* valid after RP_DONE (and partly after each level: path of the last level) */
+const rp_result* rp_get_result(const rp_planner* pl);
+
+/* the samples taken so far, for drawing (x, z, h); returns the count */
+int         rp_samples(const rp_planner* pl, const double** xyzh /* 4 doubles each: x,z,h,level */);
+
+/* The vertical alignment alone (used by rp_step, exposed for tests and tools):
+ * terrain[n] at even spacing -> grade[n] minimising sum |grade - terrain| with
+ * |grade[i+1] - grade[i]| <= max_rise, first and last fixed to the terrain. Returns 0 on failure. */
+int         rp_fit_grade(const double* terrain, int n, double max_rise, double step, double* grade);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

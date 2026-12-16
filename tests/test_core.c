@@ -1,0 +1,85 @@
+/* test_core.c - checks of the planner core. Prints each check; exit code = failures. */
+#include "rp.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static int fails = 0;
+#define CHECK(cond, ...) do { if (cond) printf("ok    "); else { printf("FALHA "); fails++; } printf(__VA_ARGS__); printf("\n"); } while (0)
+
+typedef double (*hfn)(double x, double z);
+static double flat(double x, double z) { (void)x; (void)z; return 50; }
+/* a wall across the straight line, with a gap far to one side */
+static double wall(double x, double z) {
+    if (x > 240 && x < 260 && !(z > 400 && z < 460)) return 90;
+    return 50;
+}
+
+static rp_planner* run(const rp_params* p, rp_vec2 a, rp_vec2 b, hfn h) {
+    rp_planner* pl = rp_create(p, a, b);
+    rp_request req[512];
+    int guard = 0;
+    while ((rp_status_of(pl) == RP_SAMPLING || rp_status_of(pl) == RP_READY) && guard++ < 100000) {
+        int n = rp_requests(pl, req, 512);
+        for (int i = 0; i < n; i++) rp_supply(pl, req[i].id, h(req[i].x, req[i].z), 1.0);
+        rp_step(pl);
+    }
+    return pl;
+}
+
+int main(void) {
+    rp_params p;
+    rp_params_default(&p);
+    rp_vec2 a = { 0, 0 }, b = { 500, 100 };
+
+    /* 1. flat ground: almost straight, no earthwork */
+    rp_planner* pl = run(&p, a, b, flat);
+    CHECK(rp_status_of(pl) == RP_DONE, "plano: terminou (%s)", rp_status_text(pl));
+    const rp_result* r = rp_get_result(pl);
+    double straight = hypot(500, 100);
+    CHECK(r->length < straight * 1.08, "plano: comprimento %.1f perto da reta %.1f", r->length, straight);
+    CHECK(r->cut + r->fill < 1.0, "plano: sem terraplenagem (%.2f m3)", r->cut + r->fill);
+    CHECK(r->stake_count >= (int)(straight / p.station_spacing), "plano: %d estacas", r->stake_count);
+    CHECK(fabs(r->stakes[0].x - a.x) < 1e-6 && fabs(r->stakes[r->stake_count - 1].x - b.x) < 1e-6, "plano: estacas comecam em A e terminam em B");
+    double len1 = r->length;
+    rp_destroy(pl);
+
+    /* 2. same seed -> same result; other seed -> different samples */
+    pl = run(&p, a, b, flat);
+    CHECK(fabs(rp_get_result(pl)->length - len1) < 1e-9, "semente igual: mesmo resultado");
+    rp_destroy(pl);
+    p.seed = 99;
+    pl = run(&p, a, b, flat);
+    CHECK(fabs(rp_get_result(pl)->length - len1) > 1e-9, "outra semente: resultado diferente (%.3f vs %.3f)", rp_get_result(pl)->length, len1);
+    rp_destroy(pl);
+    p.seed = 1;
+
+    /* 3. a wall: the shortest-road setting climbs it (earthwork), the least-earthwork setting goes round */
+    rp_vec2 a2 = { 50, 200 }, b2 = { 450, 200 };
+    rp_params_balance(&p, 0.0);
+    pl = run(&p, a2, b2, wall);
+    double earth_short = rp_get_result(pl)->cut + rp_get_result(pl)->fill, len_short = rp_get_result(pl)->length;
+    rp_destroy(pl);
+    rp_params_balance(&p, 1.0);
+    p.margin = 0.8;
+    pl = run(&p, a2, b2, wall);
+    double earth_round = rp_get_result(pl)->cut + rp_get_result(pl)->fill, len_round = rp_get_result(pl)->length;
+    CHECK(rp_status_of(pl) == RP_DONE, "muro: terminou");
+    rp_destroy(pl);
+    CHECK(len_round > len_short && earth_round < earth_short,
+          "muro: curto %.0f m / %.0f m3, contorno %.0f m / %.0f m3", len_short, earth_short, len_round, earth_round);
+
+    /* 4. grade DP keeps the max rise and the ends */
+    double t[50], g[50];
+    for (int i = 0; i < 50; i++) t[i] = 100 + 8 * sin(i / 4.0) + (i == 25 ? 15 : 0);
+    CHECK(rp_fit_grade(t, 50, 1.0, 0.05, g), "greide: resolveu");
+    double worst = 0;
+    for (int i = 1; i < 50; i++) worst = fmax(worst, fabs(g[i] - g[i - 1]));
+    CHECK(worst <= 1.0 + 1e-9, "greide: subida max por estaca %.3f <= 1.0", worst);
+    CHECK(fabs(g[0] - t[0]) <= 0.05 && fabs(g[49] - t[49]) <= 0.05, "greide: pontas no terreno");
+    CHECK(fabs(g[25] - t[25]) > 5, "greide: corta o pico isolado (delta %.1f)", g[25] - t[25]);
+
+    printf(fails ? "\n%d falha(s)\n" : "\ntudo certo\n", fails);
+    return fails;
+}

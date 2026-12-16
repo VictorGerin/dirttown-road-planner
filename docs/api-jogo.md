@@ -1,0 +1,53 @@
+# O que o jogo oferece (Mod Loader 4.x)
+
+Resumo do estudo da documentação do [Dirt Town Mod Loader](https://github.com/veilednet/DirtTownModLoader)
+(`docs/LUAU.md`, `docs/CODE_MODS.md`, `sdk/modloader.h`), loader 4.0.1, jogo 0.2.0. Os nomes conferem com a
+documentação, mas **não foram testados no jogo**.
+
+## Terreno (Luau, `extended luau = true`)
+
+| Função | Uso aqui |
+|---|---|
+| `terrain.height(x, z)` | toda amostra do planejador |
+| `terrain.material(x, y, z)` → nome, id | fator de solo (pergunte uns 0,2 m abaixo do chão) |
+| `terrain.dig(x, z, raio, prof)` / `fill(...)` | — (corte ou aterro avulso) |
+| `terrain.flatten(x, z, raio, cota)` | terraplenagem automática nas estacas |
+
+- O raio vai até 12 m.
+- O jogo aplica a mudança no tick seguinte.
+- Mudanças muito grandes de uma vez podem ser descartadas (`ground: edit budget exceeded`).
+- Mudar o terreno só funciona no host e no `step`.
+
+## Mapa e site
+
+| Função | Uso |
+|---|---|
+| `loader.player_pos()` (Luau) / `ml->PlayerPos(site, xyz)` (DLL) | marcar início e fim |
+| `world.jobs()` | áreas de serviço do site (centro, tamanho, rotação, material): uma ideia futura é usar como destino |
+| `world.machines()`, `world.nearest()` | — |
+| `sites/<site>/<site>.toml` em `data.pack` | o mapa; `tools/dt_files.py` do loader extrai |
+
+Coordenadas em metros: `x` e `z` no chão, `y` para cima.
+
+## Marcação e tela
+
+| Recurso | Onde | Limite |
+|---|---|---|
+| `loader.marker(id, x, y, z, texto)` | Luau | 32 ao mesmo tempo, só na tela do jogador; precisa ser renovado a cada tick |
+| `loader.show`, `loader.gauge`, `loader.toast` | Luau | 16 linhas, 12 gauges |
+| Dear ImGui 1.92.9 (`ML_FRAME`) + `sdk/paper.h` | DLL | janelas 2D; compilar com a mesma versão e o `imconfig_game.h` |
+| `ml->Card`, `ml->Toast`, `ml->FreeMouse` | DLL | — |
+| `store.get/set` | Luau | 1000 chaves por mod, 4000 caracteres por valor: dá para salvar o plano |
+
+Não existe:
+
+- **Objetos (props) criados durante o jogo:** eles só entram quando o site é montado. Estacas físicas só dentro de
+  um mapa personalizado.
+- **Desenho 3D a partir da DLL:** seria preciso a matriz da câmera, que não é documentada.
+
+## DLL
+
+- Os eventos usados aqui são `tick`, `frame`, `physics_step`, `draw_item`, `cab_screen` e `camera`.
+- `ml->LuauFunction(mod, lib, nome, fn)` cria funções que todo script Luau recebe. É assim que nasce a tabela
+  `roadplanner`.
+- Compilar em 64 bits com `/MT` e `/EHa`.
