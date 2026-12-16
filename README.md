@@ -51,6 +51,14 @@ build.bat mod          :: também a DLL: mod\road_planner\road_planner.dll
 
 ## Testar sem o jogo
 
+O script Luau do mod também é testado com o jogo simulado, usando o [Luau oficial](https://github.com/luau-lang/luau/releases) (`luau-windows.zip`, com o `luau.exe` no PATH ou em `tools\luau\`):
+
+```bat
+tools\test_luau.bat
+```
+
+### Simulador
+
 ```bat
 mkdir out
 build\rp_sim.exe --alts 3 --balance 0.5 --out out

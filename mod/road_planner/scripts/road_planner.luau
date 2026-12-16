@@ -159,7 +159,7 @@ function render(dt: number)
 
 	-- the nearest stake, live: how far the ground under you is from the grade there
 	if count > 0 then
-		local _, x, z, _, grade = roadplanner.stake(near[1].i)
+		local _, x, _, _, grade = roadplanner.stake(near[1].i)
 		local here = terrain.height(me.x, me.z)
 		if here ~= nil and x ~= nil then
 			local diff = grade - here

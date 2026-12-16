@@ -18,6 +18,14 @@ jobs:
           build\rp_sim.exe --alts 3 --balance 0.5 --out out
           mkdir out\guias
           build\rp_sim.exe --balance 0.5 --via 700,350 --prefer 430,60,90,0.85 --avoid 600,700,90,0 --out out\guias
+      - name: Script Luau com o jogo simulado
+        shell: cmd
+        run: |
+          gh release download -R luau-lang/luau -p luau-windows.zip -D tools\luau
+          cd tools\luau && tar -xf luau-windows.zip && cd ..\..
+          tools\test_luau.bat
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@v4
         with:
           name: road_planner
