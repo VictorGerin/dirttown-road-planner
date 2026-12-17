@@ -25,6 +25,7 @@ extern "C" {
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 static const char* const MOD = "road_planner";
@@ -45,7 +46,7 @@ struct Snapshot {                       // the last result, for the panel and Lu
 };
 
 struct Overview {                       // coarse height grid for the mini map
-    static const int N = 96;
+    static const int N = 256;
     double cx = 0, cz = 0, size = 1024;  // centre and side, metres
     std::vector<float> h;               // N*N
     std::vector<unsigned char> have;
@@ -69,6 +70,12 @@ static uint64_t g_seed = 1;
 static bool g_seed_random = false;
 static Snapshot g_snap;
 static Overview g_ov;
+// heights already read this session (0.5 m grid): a new map or route takes them from here, not from the game
+struct HCell { float h, soil; };
+static std::unordered_map<uint64_t, HCell> g_hcache;
+static uint64_t HKey(double x, double z) {
+    return ((uint64_t)(uint32_t)(int32_t)floor(x * 2.0) << 32) | (uint32_t)(int32_t)floor(z * 2.0);
+}
 static char g_status[200] = "marque o inicio e o fim (no mini mapa ou a pe)";
 static float g_progress = 0;
 static std::atomic<bool> g_quit{false};
@@ -227,13 +234,30 @@ static int L_requests(void* L) {
                 for (int scanned = 0; scanned < NN && n < max; scanned++) {
                     int k = g_ov.rr++ % NN;
                     if (g_ov.have[k]) continue;
+                    double ox = g_ov.x_of(k % Overview::N), oz = g_ov.z_of(k / Overview::N);
+                    auto hit = g_hcache.find(HKey(ox, oz));
+                    if (hit != g_hcache.end()) {   // read before: fill it in, ask nothing
+                        float hh = hit->second.h;
+                        g_ov.h[k] = hh; g_ov.have[k] = 1; g_ov.pending--;
+                        g_ov.lo = fminf(g_ov.lo, hh); g_ov.hi = fmaxf(g_ov.hi, hh);
+                        continue;
+                    }
                     buf[n].id = -(k + 1);
                     buf[n].x = g_ov.x_of(k % Overview::N);
                     buf[n].z = g_ov.z_of(k / Overview::N);
                     n++;
                 }
             }
-            if (g_rt && n < max) n += rp_route_requests(g_rt, buf.data() + n, max - n);
+            if (g_rt && n < max) {
+                int m = rp_route_requests(g_rt, buf.data() + n, max - n), kept = n;
+                for (int i = n; i < n + m; i++) {
+                    auto hit = g_hcache.find(HKey(buf[i].x, buf[i].z));
+                    if (hit != g_hcache.end()) rp_route_supply(g_rt, buf[i].id, hit->second.h, hit->second.soil);
+                    else buf[kept++] = buf[i];
+                }
+                n = kept;
+                if (rp_route_status(g_rt) == RP_READY) g_cv.notify_all();
+            }
         }
     }
     lua->createtable(L, n * 3, 0);
@@ -250,10 +274,14 @@ static int L_supply(void* L) {
     int id = lua->checkinteger(L, 1);
     double h = lua->checknumber(L, 2);
     double soil = lua->gettop(L) >= 3 && lua->type(L, 3) == 3 ? lua->checknumber(L, 3) : 1.0;
+    // 4th argument: x, 5th: z, given only for a trusted reading (near the machine): those go in the cache
+    bool cache = lua->gettop(L) >= 5 && lua->type(L, 4) == 3 && lua->type(L, 5) == 3;
+    double cx = cache ? lua->checknumber(L, 4) : 0, cz = cache ? lua->checknumber(L, 5) : 0;
     // The worker holds the lock only while computing, when no route height is open: a height that
     // cannot be handed in now stays open and is asked again later.
     std::unique_lock<std::mutex> lk(g_mx, std::try_to_lock);
     if (!lk.owns_lock()) return 0;
+    if (cache) g_hcache[HKey(cx, cz)] = HCell{ (float)h, (float)soil };
     if (id < 0) {
         int k = -id - 1;
         if (k < (int)g_ov.have.size() && !g_ov.have[k]) {
@@ -435,6 +463,26 @@ static void DrawMiniMap(float side) {
         ImVec2 c = P(me[0], me[2]);
         dl->AddCircle(c, 5 * paper::S(), IM_COL32(255, 255, 255, 255), 0, 2.0f);
         dl->AddCircleFilled(c, 2.5f * paper::S(), IM_COL32(0, 0, 0, 255));
+        // arrow to the nearest stake
+        int best = -1; double bd = 1e18;
+        for (size_t i = 0; i < st.size(); i++) {
+            double dx = st[i].x - me[0], dz = st[i].z - me[2], d = dx * dx + dz * dz;
+            if (d < bd) { bd = d; best = (int)i; }
+        }
+        if (best >= 0 && bd > 4.0) {
+            ImVec2 t = P(st[best].x, st[best].z);
+            float vx = t.x - c.x, vy = t.y - c.y, len = sqrtf(vx * vx + vy * vy);
+            if (len > 1) {
+                vx /= len; vy /= len;
+                ImU32 col = IM_COL32(255, 200, 0, 255);
+                dl->AddLine(c, t, col, 3.0f * paper::S());
+                float a = 9 * paper::S();
+                dl->AddTriangleFilled(t, ImVec2(t.x - vx * a - vy * a * 0.6f, t.y - vy * a + vx * a * 0.6f),
+                                      ImVec2(t.x - vx * a + vy * a * 0.6f, t.y - vy * a - vx * a * 0.6f), col);
+                char d[32]; snprintf(d, sizeof d, "E%d  %.0f m", best, sqrt(bd));
+                dl->AddText(ImVec2(t.x + 8, t.y + 4), paper::kInk, d);
+            }
+        }
     }
 
     // the cursor: coordinates and the tool's preview circle

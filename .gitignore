@@ -8,3 +8,5 @@ third_party/DirtTownModLoader/
 *.exp
 *.pdb
 tools/luau/
+third_party/luau/
+mod/survey_tripod/*.mesh

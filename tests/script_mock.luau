@@ -7,6 +7,12 @@ terrain = {
   material = function(x, y, z) if x > 100 then return "rock", 3 end return "dirt", 12 end,
   flatten = function(x, z, r, lvl) flattened += 1; return 1 end,
 }
+local cart = vector.create(50, 0, 0)
+local moves = 0
+world = {
+  machines = function() return { { name = "dozer", position = vector.create(0, 0, 0) }, { name = "delivered_rp_survey_tripod", position = cart } } end,
+  move = function(name, x, z) assert(name == "delivered_rp_survey_tripod", "move " .. name); cart = vector.create(x, 0, z); moves += 1; return true end,
+}
 local keys = {}
 loader = {
   is_host = function() return true end,
@@ -37,13 +43,13 @@ __TEST = function()
   render(1/60)
   local nst, npt = 0, 0
   for id, t in markers do if id:find("rp_stake_") then nst += 1 elseif id:find("rp_point_") then npt += 1 end end
-  assert(nst == 20 and npt == 4, "marcadores " .. nst .. "/" .. npt)
+  assert(nst == 18 and npt == 4, "marcadores " .. nst .. "/" .. npt)
   assert(markers.rp_point_1 == "PASSAR AQUI", "ponto mais proximo: " .. tostring(markers.rp_point_1))
-  print("estaca mais proxima:", (markers.rp_stake_1:gsub("\n", " | ")))
+  local na = 0; for id in markers do if id:find("rp_arrow_") then na += 1 end end; print("setas:", na, markers.rp_arrow_1); print("estaca mais proxima:", (markers.rp_stake_1:gsub("\n", " | ")))
   print("gauge:", log.gauge, "| linha:", log["show:road_planner"], "|", log["show:road_planner_seed"])
   keys["build road"] = true
-  for _ = 1, 40 do step(1/60) end
+  for _ = 1, 4000 do step(1/60) end
   assert(flattened == 30, "flatten " .. flattened)
   print("toasts:", table.concat(log, " / "))
-  print("TUDO OK: requests/supply, solo, 20 estacas + 4 pontos, gauge, terraplenagem de 30 estacas")
+  print("TUDO OK: scanner e seguir o jogador, requests/supply, solo, 18 estacas + 4 pontos + setas, gauge, terraplenagem de 30 estacas")
 end

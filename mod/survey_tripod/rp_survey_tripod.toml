@@ -1,0 +1,68 @@
+name = "Carrinho de topografia"
+
+[scripts]
+step = "rp_step.luau"
+render = "rp_render.luau"
+
+[model]
+file = "rp_tripod.mesh"
+
+[[body]]
+name = "body"
+mass = 400
+hull = true
+shape = [{ box = [0.8, 0.3, 1.2], at = [0.0, 0.6, 0.0] }]
+
+[wheels]
+radius = 0.35
+width = 0.2
+mass = 20
+
+[[axle]]
+name = "front_axle"
+body = "body"
+z = 0.9
+y = 0.35
+track = 1.4
+mount = "strut"
+
+[[axle]]
+name = "rear_axle"
+body = "body"
+z = -0.9
+y = 0.35
+track = 1.4
+mount = "strut"
+
+[[seat]]
+name = "seat"
+body = "body"
+eye = [0.0, 1.6, 0.0]
+chase_set = "drive"
+
+[[control]]
+name = "pedal"
+kind = "axis"
+label = "Acelerar / re"
+ends = ["re", "frente"]
+key = "S / W"
+
+[[control]]
+name = "wheel"
+kind = "axis"
+label = "Virar"
+ends = ["direita", "esquerda"]
+key = "D / A"
+
+[[engine]]
+name = "engine"
+seat = "seat"
+
+[[road_drive]]
+name = "drive"
+engine = "engine"
+axles = ["front_axle", "rear_axle"]
+throttle = "pedal.value"
+steer = "wheel.value"
+engine_torque = 300
+max_speed = 12
