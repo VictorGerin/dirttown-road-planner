@@ -12,10 +12,11 @@
 - [x] Sugestões: pontos obrigatórios (rota em trechos), pontos de preferência, áreas proibidas ou caras
 - [x] Mini mapa clicável com relevo, prévia colorida por corte e aterro, zoom e arraste
 - [x] Semente editável, "nova a cada cálculo", projeto salvo e carregado (determinismo conferido nos testes)
+- [x] Estacas, linha da estrada e seta desenhadas no mundo pela DLL; terreno lido sem carrinho (build `25c710534b58`)
 
 ## Próximo
 
-- [ ] **Testar no jogo:** nomes dos materiais em `terrain.material`, campos `[scripts]` do formato 2, desempenho real de `terrain.height`
+- [ ] **Testar no jogo:** estacas na tela, nomes dos materiais em `terrain.material`, campos `[scripts]` do formato 2, desempenho real de `terrain.height`
 - [ ] Item "GPS de topografia" pronto no formato 2 do jogo (modelo simples)
 - [ ] Arrastar pontos já marcados no mini mapa; reordenar os pontos obrigatórios
 - [ ] Clicar numa estaca no perfil e destacá-la no mundo

@@ -8,20 +8,25 @@
 //   * draws a panel with the game's Dear ImGui: mini map where the player clicks the start, the end
 //     and suggestions (must pass / prefer / avoid), the preview coloured by cut and fill, the profile,
 //     weight sliders, the seed, and save / load of a project;
-//   * keys: the same marks on foot, at the player's position.
+//   * keys: the same marks on foot, at the player's position;
+//   * reads the ground itself on the game build it knows (game_view.cpp), so no machine is needed to plan;
+//   * draws the stakes, the road line and an arrow to the nearest stake over the game's picture.
 //
 // The Luau side is mod/road_planner/scripts/road_planner.luau. See docs/arquitetura.md and docs/interface.md.
 #include "paper.h"   // modloader.h + Dear ImGui (the game's 1.92.9 docking build)
+#include "game_view.h"
 
 extern "C" {
 #include "rp.h"
 }
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -83,6 +88,19 @@ static bool g_open = false;
 static std::atomic<uintptr_t> g_site{0};
 static char g_project[48] = "projeto";
 static int g_io = 0;                    // 1 save, 2 load: done by the worker
+
+// what is drawn over the world: built by the tick, read by the frame, so drawing never waits for the planner
+struct WorldPlan {
+    struct Post { double x, z, ground, grade, nx, nz; };     // nx, nz: across the road, unit
+    struct Flag { int kind; double x, z, ground, r; };       // -2 start, -1 end, else the guide's kind
+    std::vector<Post> posts;
+    std::vector<Flag> flags;
+    double half = 3;                    // half the road's width
+};
+static std::mutex g_world_mx;
+static std::shared_ptr<const WorldPlan> g_world;
+static std::atomic<bool> g_show_world{true};
+static std::atomic<ULONGLONG> g_world_drawn{0};   // when the camera was last found
 
 // ------------------------------------------------------------------ planning
 static void TakeSnapshot() {
@@ -228,7 +246,7 @@ static int L_requests(void* L) {
     int n = 0;
     {
         std::unique_lock<std::mutex> lk(g_mx, std::try_to_lock);
-        if (lk.owns_lock()) {
+        if (lk.owns_lock() && !ground::Ready()) {   // the DLL reads the ground itself when it can
             if (g_ov.active && g_ov.pending > 0) {
                 const int NN = Overview::N * Overview::N;
                 for (int scanned = 0; scanned < NN && n < max; scanned++) {
@@ -353,6 +371,12 @@ static int L_points(void* L) {
 // roadplanner.width() -> road width in metres
 static int L_width(void* L) { lua->pushnumber(L, g_params.road_width); return 1; }
 
+// roadplanner.native_view() -> true when the DLL draws the stakes itself (or the player hid them): no markers then
+static int L_native_view(void* L) {
+    lua->pushboolean(L, !g_show_world || GetTickCount64() - g_world_drawn < 1000);
+    return 1;
+}
+
 // ------------------------------------------------------------------ panel helpers
 enum Tool { T_START, T_END, T_VIA, T_PREFER, T_AVOID, T_ERASE };
 static int g_tool = T_START;
@@ -409,10 +433,10 @@ static void DrawMiniMap(float side) {
         for (int j = 0; j < N; j++)
             for (int i = 0; i < N; i++) {
                 int q = j * N + i;
-                if (!g_ov.have[q]) continue;
+                if (g_ov.have[q] != 1) continue;                  // 2: off the map
                 float h = g_ov.h[q];
-                float hx = (i + 1 < N && g_ov.have[q + 1]) ? g_ov.h[q + 1] - h : 0;
-                float hz = (j + 1 < N && g_ov.have[q + N]) ? g_ov.h[q + N] - h : 0;
+                float hx = (i + 1 < N && g_ov.have[q + 1] == 1) ? g_ov.h[q + 1] - h : 0;
+                float hz = (j + 1 < N && g_ov.have[q + N] == 1) ? g_ov.h[q + N] - h : 0;
                 float shade = 0.75f + 0.25f * (-hx + hz) / (float)c * 4.0f;
                 shade = fminf(fmaxf(shade, 0.35f), 1.15f);
                 float e = (h - g_ov.lo) / span;
@@ -566,12 +590,124 @@ static bool ToolButton(const char* label, int tool, float w) {
     return r;
 }
 
+// ------------------------------------------------------------------ the stakes over the game's picture
+// Drawn on top of the picture: a post behind a hill shows through it.
+static const double SEE = 250, LABELS = 60, ON_STAKE = 1.5;   // metres
+
+static ImU32 Fade(ImU32 c, double dist) {
+    double a = dist < SEE * 0.6 ? 1.0 : fmax(0.0, (SEE - dist) / (SEE * 0.4));
+    return (c & ~IM_COL32_A_MASK) | ((ImU32)((c >> IM_COL32_A_SHIFT) * a) << IM_COL32_A_SHIFT);
+}
+static void Line3(ImDrawList* dl, const View& v, double ax, double ay, double az, double bx, double by, double bz, ImU32 col, float px) {
+    double a[3] = { ax, ay, az }, b[3] = { bx, by, bz };
+    float l[4];
+    if (v.Line(a, b, l)) dl->AddLine(ImVec2(l[0], l[1]), ImVec2(l[2], l[3]), col, px);
+}
+static void Tag(ImDrawList* dl, ImVec2 foot, const char* text, ImU32 edge, float size) {   // a paper tag, its bottom at foot
+    paper::Font f(paper::fBold, size);
+    ImVec2 sz = ImGui::CalcTextSize(text);
+    float pad = paper::Px(5);
+    ImVec2 a(foot.x - sz.x * 0.5f - pad, foot.y - sz.y - pad * 2), b(foot.x + sz.x * 0.5f + pad, foot.y);
+    dl->AddRectFilled(a, b, IM_COL32(240, 224, 166, 235), 3 * paper::S());
+    dl->AddRect(a, b, edge, 3 * paper::S(), 0, paper::Px(2));
+    dl->AddText(ImVec2(a.x + pad, a.y + pad), paper::kInk, text);
+}
+static void DeltaText(double d, char* t, size_t n) {
+    if (d > 0.05) snprintf(t, n, "aterro %.2f m", d);
+    else if (d < -0.05) snprintf(t, n, "corte %.2f m", -d);
+    else snprintf(t, n, "no greide");
+}
+
+static void DrawWorld(uintptr_t site) {
+    std::shared_ptr<const WorldPlan> w;
+    { std::lock_guard<std::mutex> lk(g_world_mx); w = g_world; }
+    double me[3];
+    if (!w || (w->posts.empty() && w->flags.empty()) || !ml->PlayerPos(site, me)) return;
+    ViewCam cam; View v;
+    ImVec2 scr = ImGui::GetIO().DisplaySize;
+    if (!camera::Get(site, &cam) || !v.Set(cam, scr.x, scr.y)) return;
+    g_world_drawn = GetTickCount64();
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    const float S = paper::S();
+    const auto& ps = w->posts;
+    auto dist = [&](double x, double z) { return hypot(x - me[0], z - me[2]); };
+
+    // the finished road: its centre line (colour: cut / fill) and its two edges, at the grade's height
+    int best = -1; double bd = 1e18;
+    for (size_t i = 0; i < ps.size(); i++) {
+        double d = dist(ps[i].x, ps[i].z);
+        if (d < bd) { bd = d; best = (int)i; }
+        if (i + 1 >= ps.size() || d > SEE) continue;
+        const WorldPlan::Post &a = ps[i], &b = ps[i + 1];
+        Line3(dl, v, a.x, a.grade, a.z, b.x, b.grade, b.z, Fade(DeltaColour(0.5 * (a.grade - a.ground + b.grade - b.ground)), d), 3 * S);
+        for (int side = -1; side <= 1; side += 2) {
+            double h = side * w->half;
+            Line3(dl, v, a.x + a.nx * h, a.grade, a.z + a.nz * h, b.x + b.nx * h, b.grade, b.z + b.nz * h, Fade(IM_COL32(255, 255, 255, 150), d), 1.5f * S);
+        }
+    }
+    // the stakes: a wooden post with a coloured top, a cross bar at the grade's height, far ones first
+    static std::vector<std::pair<double, int>> order;
+    order.clear();
+    for (size_t i = 0; i < ps.size(); i++) { double d = dist(ps[i].x, ps[i].z); if (d < SEE) order.push_back({ -d, (int)i }); }
+    std::sort(order.begin(), order.end());
+    for (auto& o : order) {
+        const WorldPlan::Post& p = ps[(size_t)o.second];
+        double d = -o.first, delta = p.grade - p.ground, top = fmax(p.ground, p.grade) + 1.2;
+        ImU32 col = Fade(DeltaColour(delta), d);
+        float th = (float)fmin(fmax(70.0 / fmax(d, 1.0), 2.0), 7.0) * S;
+        Line3(dl, v, p.x, p.ground, p.z, p.x, top, p.z, Fade(IM_COL32(20, 15, 8, 200), d), th + 2 * S);
+        Line3(dl, v, p.x, p.ground, p.z, p.x, top, p.z, Fade(IM_COL32(222, 184, 120, 255), d), th);
+        Line3(dl, v, p.x, top - 0.3, p.z, p.x, top, p.z, col, th + 1 * S);
+        Line3(dl, v, p.x - p.nx * 0.4, p.grade, p.z - p.nz * 0.4, p.x + p.nx * 0.4, p.grade, p.z + p.nz * 0.4, col, th);
+        float sx, sy;
+        if (d < LABELS && v.Point(p.x, top, p.z, &sx, &sy)) {
+            char t[64], dt[32];
+            DeltaText(delta, dt, sizeof dt);
+            snprintf(t, sizeof t, d < 25 || o.second == best ? "E%d  %s" : "E%d", o.second, dt);
+            Tag(dl, ImVec2(sx, sy - 4 * S), t, DeltaColour(delta), o.second == best ? 17.0f : 13.0f);
+        }
+    }
+    // start, end and suggestions
+    static const char* const names[5] = { "INICIO", "FIM", "PASSAR AQUI", "PREFERIR", "EVITAR" };
+    static const ImU32 cols[5] = { IM_COL32(30, 140, 30, 255), IM_COL32(190, 40, 30, 255), IM_COL32(60, 60, 60, 255), IM_COL32(30, 140, 30, 255), IM_COL32(190, 30, 30, 255) };
+    for (const auto& f : w->flags) {
+        int k = (f.kind + 2) % 5;
+        double d = dist(f.x, f.z);
+        Line3(dl, v, f.x, f.ground, f.z, f.x, f.ground + 4, f.z, cols[k], 3 * S);
+        float sx, sy;
+        if (!v.Point(f.x, f.ground + 4, f.z, &sx, &sy)) continue;
+        char t[64]; snprintf(t, sizeof t, "%s  %.0f m", names[k], d);
+        Tag(dl, ImVec2(sx, sy), t, cols[k], 14);
+    }
+    // the arrow: turns with the view, points to the nearest stake
+    if (best < 0) return;
+    const WorldPlan::Post& n = ps[(size_t)best];
+    char dt[32], t[96];
+    DeltaText(n.grade - n.ground, dt, sizeof dt);
+    ImVec2 c(scr.x * 0.5f, fmaxf(ml->NoticeBottom(), 0.0f) + 70 * S);
+    if (bd <= ON_STAKE) {
+        snprintf(t, sizeof t, "VOCE ESTA NA ESTACA E%d   %s", best, dt);
+        Tag(dl, ImVec2(c.x, c.y + 14 * S), t, IM_COL32(40, 150, 40, 255), 20);
+        return;
+    }
+    float ang = (float)v.Turn(n.x, n.z, me[0], me[2]), sa = sinf(ang), ca = cosf(ang), r = 26 * S;
+    auto At = [&](float right, float ahead) { return ImVec2(c.x + (right * ca + ahead * sa) * r, c.y + (right * sa - ahead * ca) * r); };
+    ImVec2 tip = At(0, 1), l = At(-0.7f, -0.8f), m = At(0, -0.4f), q = At(0.7f, -0.8f);
+    dl->AddTriangleFilled(tip, l, m, IM_COL32(255, 200, 0, 255));
+    dl->AddTriangleFilled(tip, m, q, IM_COL32(235, 165, 0, 255));
+    ImVec2 rim[4] = { tip, q, m, l };
+    dl->AddPolyline(rim, 4, IM_COL32(20, 15, 8, 255), ImDrawFlags_Closed, 2 * S);
+    snprintf(t, sizeof t, "E%d   %.0f m   %s", best, bd, dt);
+    Tag(dl, ImVec2(c.x, c.y + 62 * S), t, IM_COL32(200, 150, 0, 255), 16);
+}
+
 static void OnFrame(uintptr_t site) {
-    (void)site;
-    if (!g_open) return;
+    if (!g_open && !g_show_world) return;
     MLImGui g;
     if (!ml->ImGui(&g)) return;
     paper::Begin(g);
+    if (g_show_world) DrawWorld(site);
+    if (!g_open) return;
     const float S = paper::S();
     ImGui::SetNextWindowSize(ImVec2(560 * S, 1000 * S), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImVec2(40 * S, 40 * S), ImGuiCond_FirstUseEver);
@@ -613,6 +749,9 @@ static void OnFrame(uintptr_t site) {
         }
         DrawMiniMap(520 * S);
         ImGui::TextDisabled("clique: marca  |  direito: apaga  |  roda: zoom  |  botao do meio: arrasta");
+        bool show = g_show_world;
+        if (ImGui::Checkbox("Estacas no mundo", &show)) g_show_world = show;
+        ImGui::SameLine();
         ImGui::Checkbox("Mostrar amostras", &g_show_samples);
         ImGui::SameLine();
         if (paper::Button("Limpar sugestoes", ImVec2(200 * S, 0), false)) g_guides.clear();
@@ -666,9 +805,109 @@ static void OnFrame(uintptr_t site) {
     ImGui::End();
 }
 
+// ------------------------------------------------------------------ the ground, read by the DLL (main thread)
+// Answers the open heights of the mini map and the route, about 2 ms of work a tick.
+static void ReadGround(uintptr_t site) {
+    if (!ground::Ready()) return;
+    std::unique_lock<std::mutex> lk(g_mx, std::try_to_lock);
+    if (!lk.owns_lock()) return;                // the planner is computing: nothing is open then
+    static LARGE_INTEGER freq{};
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    LARGE_INTEGER t0, t1;
+    QueryPerformanceCounter(&t0);
+    auto spent = [&] { QueryPerformanceCounter(&t1); return (t1.QuadPart - t0.QuadPart) * 1000.0 / freq.QuadPart > 2.0; };
+    // a page of ground that is still on its way comes a few ticks after it was asked for; after 3 s take what there is
+    static ULONGLONG waiting = 0;
+    ULONGLONG now = GetTickCount64();
+    bool take_stale = waiting && now - waiting > 3000, left = false, got = false;
+
+    if (g_ov.active && g_ov.pending > 0) {
+        const int N = Overview::N, NN = N * N;
+        for (int k = 0; k < NN; k++) {
+            if ((k & 255) == 0 && spent()) break;
+            int q = g_ov.rr++ % NN;
+            if (g_ov.have[q]) continue;
+            double h;
+            ground::Read r = ground::Height(site, g_ov.x_of(q % N), g_ov.z_of(q / N), &h);
+            if (r == ground::FAIL) return;
+            if (r == ground::STALE && !take_stale) { left = true; continue; }
+            got = true;
+            g_ov.pending--;
+            if (r == ground::OUTSIDE) { g_ov.have[q] = 2; continue; }
+            g_ov.h[q] = (float)h; g_ov.have[q] = 1;
+            g_ov.lo = fminf(g_ov.lo, (float)h); g_ov.hi = fmaxf(g_ov.hi, (float)h);
+        }
+    }
+    if (g_rt && rp_route_status(g_rt) != RP_READY && rp_route_status(g_rt) != RP_DONE && rp_route_status(g_rt) != RP_FAILED) {
+        static rp_request buf[256];
+        bool any = false;
+        while (!spent()) {
+            int m = rp_route_requests(g_rt, buf, 256), done = 0;
+            for (int i = 0; i < m; i++) {
+                double h;
+                ground::Read r = ground::Height(site, buf[i].x, buf[i].z, &h);
+                if (r == ground::FAIL) return;
+                if (r == ground::STALE && !take_stale) { left = true; continue; }
+                // off the map there is no ground: so dear that a road goes there only when a mark is there
+                rp_route_supply(g_rt, buf[i].id, h, r == ground::OUTSIDE ? 50.0 : ground::Soil(site, buf[i].x, h, buf[i].z));
+                done++;
+            }
+            if (done) any = got = true;
+            if (!done) break;
+        }
+        if (any) {
+            snprintf(g_status, sizeof g_status, "%s", rp_route_text(g_rt));
+            g_progress = (float)rp_route_progress(g_rt);
+            if (rp_route_status(g_rt) == RP_READY) g_cv.notify_all();
+        }
+    }
+    if (!left || got) waiting = 0;
+    else if (!waiting) waiting = now;
+}
+
+// 10 times a second: the stakes and flags to draw, with the ground as it is now (it changes while you dig)
+static void BuildWorld(uintptr_t site) {
+    static ULONGLONG last = 0;
+    ULONGLONG now = GetTickCount64();
+    double me[3];
+    if (now - last < 100 || !ml->PlayerPos(site, me)) return;
+    std::unique_lock<std::mutex> lk(g_mx, std::try_to_lock);
+    if (!lk.owns_lock()) return;
+    last = now;
+    auto w = std::make_shared<WorldPlan>();
+    auto here = [&](double x, double z, double fallback) {
+        double h;
+        ground::Read r = ground::Height(site, x, z, &h);
+        return r == ground::FAIL || r == ground::OUTSIDE ? fallback : h;
+    };
+    w->half = g_params.road_width * 0.5;
+    if (g_snap.done) {
+        const auto& st = g_snap.stakes;
+        w->posts.reserve(st.size());
+        for (size_t i = 0; i < st.size(); i++) {
+            const rp_stake &a = st[i ? i - 1 : 0], &b = st[i + 1 < st.size() ? i + 1 : i];
+            double dx = b.x - a.x, dz = b.z - a.z, l = hypot(dx, dz);
+            if (l < 1e-6) { dx = 1; dz = 0; l = 1; }
+            w->posts.push_back({ st[i].x, st[i].z, here(st[i].x, st[i].z, st[i].terrain), st[i].grade, -dz / l, dx / l });
+        }
+    }
+    if (g_has_a) w->flags.push_back({ -2, g_a.x, g_a.z, here(g_a.x, g_a.z, me[1]), 0 });
+    if (g_has_b) w->flags.push_back({ -1, g_b.x, g_b.z, here(g_b.x, g_b.z, me[1]), 0 });
+    for (const Guide& q : g_guides) w->flags.push_back({ q.kind % 3, q.x, q.z, here(q.x, q.z, me[1]), q.r });
+    lk.unlock();
+    std::lock_guard<std::mutex> lw(g_world_mx);
+    g_world = w;
+}
+
 // ------------------------------------------------------------------ keys (on foot / in a machine)
 static void OnTick(uintptr_t site) {
     g_site = site;
+    ReadGround(site);
+    BuildWorld(site);
+    if (ml->KeyPressed(MOD, "show stakes")) {
+        g_show_world = !g_show_world;
+        ml->Toast(g_show_world ? "Road planner: estacas visiveis" : "Road planner: estacas escondidas");
+    }
     if (ml->KeyPressed(MOD, "panel")) { g_open = !g_open; ml->FreeMouse(MOD, g_open ? 1 : 0); }
     double p[3];
     struct { const char* key; int what; const char* note; } keys[] = {
@@ -701,6 +940,10 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID) {
     DisableThreadLibraryCalls(h);
     if (!(ml = MLBind())) return TRUE;
     rp_params_default(&g_params);
+    ml->Log(MOD, ground::Init(ml) ? "terreno: lido direto do jogo, sem carrinho"
+                                  : "terreno: versao do jogo desconhecida, precisa do carrinho de topografia");
+    ml->Log(MOD, camera::Init(ml) ? "estacas: desenhadas na tela, pela camera do jogo"
+                                  : "estacas: versao do jogo desconhecida, ficam so as marcas do script");
     if (!ml->Subscribe(MOD, ML_TICK, (void*)&OnTick)) ml->Log(MOD, "sem o evento tick: teclas desligadas");
     if (!ml->Subscribe(MOD, ML_FRAME, (void*)&OnFrame)) ml->Log(MOD, "sem o evento frame: painel desligado");
     if (ml->version >= 4 && ml->luau) {
@@ -712,6 +955,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID) {
         ml->LuauFunction(MOD, "roadplanner", "stake", &L_stake);
         ml->LuauFunction(MOD, "roadplanner", "points", &L_points);
         ml->LuauFunction(MOD, "roadplanner", "width", &L_width);
+        ml->LuauFunction(MOD, "roadplanner", "native_view", &L_native_view);
     } else {
         ml->Log(MOD, "loader sem API Luau (precisa da 2.3.0+): nada vai amostrar o terreno");
     }

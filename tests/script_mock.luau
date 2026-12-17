@@ -27,6 +27,7 @@ local pending = { 1, 10, 0, 2, 120, 5, -7, 30, 30 }
 local stakes = {}
 for i = 0, 29 do table.insert(stakes, { i * 20, i * 7, 0, 50 + 0.35 * i, 50 + 0.3 * i, -0.05 * i }) end
 local soils = {}
+local native = true
 roadplanner = {
   requests = function(max) local r = pending; pending = {}; return r end,
   supply = function(id, h, soil) supplied += 1; soils[id] = soil end,
@@ -35,11 +36,15 @@ roadplanner = {
   stake = function(i) local s = stakes[i]; if not s then return nil end; return s[1], s[2], s[3], s[4], s[5], s[6] end,
   points = function() return { "A", 0, 0, 0, "B", 200, 0, 0, "via", 100, 5, 0, "avoid", 60, 40, 25 } end,
   width = function() return 6 end,
+  native_view = function() return native end,
 }
 __TEST = function()
   step(1/60)
   assert(supplied == 3, "supply " .. supplied)
   assert(soils[2] == 3.0 and soils[1] == 1.0, "solo por material")
+  render(1/60)
+  assert(next(markers) == nil, "a DLL desenha: o script nao marca nada")
+  native = false                       -- sem camera: o script volta a marcar
   render(1/60)
   local nst, npt = 0, 0
   for id, t in markers do if id:find("rp_stake_") then nst += 1 elseif id:find("rp_point_") then npt += 1 end end

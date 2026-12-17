@@ -1,7 +1,9 @@
 # Arquitetura
 
-A altura do terreno só é acessível pelo Luau (`terrain.height`); a DLL não tem função de terreno. Por isso o
-cálculo pesado fica em C e o Luau só "lê o chão" para ele.
+No build do jogo que a DLL conhece, ela mesma lê o chão e a câmera (`game_view.cpp`, veja [API do jogo](api-jogo.md)):
+não é preciso carrinho para planejar nem para ver as estacas. Em outro build vale o caminho de reserva do diagrama, em
+que um script Luau lê o chão com `terrain.height` e marca as estacas. A terraplenagem automática (`Ctrl+U`) é sempre
+do script.
 
 ```mermaid
 sequenceDiagram
@@ -33,6 +35,8 @@ sequenceDiagram
 | Parte | Arquivo | Thread | Faz |
 |---|---|---|---|
 | Núcleo | `core/src/rp.c` | qualquer | amostragem, A\*, corredor, greide (DP), estacas, sugestões; `rp_route` junta os trechos entre pontos obrigatórios. Não conhece o jogo |
+| Câmera e chão | `mod/src/game_view.cpp`, `view_math.h` | principal / desenho | lê altura, solo e câmera do jogo; projeta pontos do mundo na tela |
+| Estacas no mundo | `mod/src/road_planner.cpp`, `BuildWorld` / `DrawWorld` | principal / desenho | hastes, linha da estrada, bandeiras e seta; corte e aterro relidos 10 vezes por segundo |
 | Ponte Luau | `mod/src/road_planner.cpp` | a dos scripts | `roadplanner.requests/supply/status/stake_count/stake/points/width` |
 | Mini mapa | idem, `Overview` | a dos scripts / desenho | grade 96 × 96 de alturas (ids negativos na mesma fila, com prioridade) |
 | Projeto | idem, `SaveProject/LoadProject` | cálculo | arquivo texto em `projects\` (fora das threads do jogo) |

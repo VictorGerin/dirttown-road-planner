@@ -21,6 +21,8 @@ set CFLAGS=/nologo /O2 /W3 /MT /D_CRT_SECURE_NO_WARNINGS /Icore\include
 cl %CFLAGS% core\src\rp.c sim\sim.c /Fobuild\ /Fe:build\rp_sim.exe || exit /b 1
 cl %CFLAGS% core\src\rp.c tests\test_core.c /Fobuild\ /Fe:build\rp_tests.exe || exit /b 1
 build\rp_tests.exe || exit /b 1
+cl /nologo /O2 /W3 /MT /EHsc /std:c++20 tests\test_view.cpp /Fobuild\ /Fe:build\view_tests.exe || exit /b 1
+build\view_tests.exe || exit /b 1
 
 if /i not "%1"=="mod" exit /b 0
 

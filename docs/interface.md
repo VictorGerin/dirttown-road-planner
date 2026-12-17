@@ -46,8 +46,10 @@ Só então, se quiser, terraplenar.
 - **Perfil:** o terreno (marrom) e o greide (vermelho), com a área entre eles pintada (vermelho = corte, azul =
   aterro). Passe o mouse sobre ele para ver a estaca, o terreno, o greide e o corte ou aterro.
 - **Totais:** semente, comprimento, corte, aterro, rampa máxima e número de estacas.
-- **No mundo 3D:** as 20 estacas mais próximas de você, com a cota do greide e o corte ou aterro, e um gauge com a
-  diferença entre o greide e o chão onde você está.
+- **No mundo 3D** (`Ctrl+H` ou "Estacas no mundo" esconde e mostra): uma haste em cada estaca, do chão até o greide, com
+  o corte ou aterro que falta; a linha do eixo e as duas bordas da estrada pronta, na altura do greide; e uma seta
+  amarela no alto da tela que aponta para a próxima estaca. Os números acompanham o terreno enquanto você cava. O
+  desenho fica por cima da imagem: as estacas aparecem também através de morros.
 
 ## Semente (determinismo)
 

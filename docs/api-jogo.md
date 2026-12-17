@@ -43,7 +43,21 @@ Não existe:
 
 - **Objetos (props) criados durante o jogo:** eles só entram quando o site é montado. Estacas físicas só dentro de
   um mapa personalizado.
-- **Desenho 3D a partir da DLL:** seria preciso a matriz da câmera, que não é documentada.
+
+## O que a DLL lê direto do jogo (`mod/src/game_view.cpp`)
+
+O Mod Loader não oferece posição de câmera nem terreno para DLLs. Estes endereços foram achados no executável e valem
+**só para o build `25c710534b58`**. A DLL confere o build e os bytes antes de usar; em outro build ela desliga essa
+parte e volta ao carrinho (`terrain.height`) e às marcas do loader. Nada é escrito na memória do jogo.
+
+| O quê | Onde | Observação |
+|---|---|---|
+| Câmera | site + `0x34EC0` | olho (3 doubles); em +0x20 floats: yaw, pitch, campo de visão vertical (graus), roll, perto, longe |
+| Direção | conta do próprio jogo (`0xE5EA0`) | frente = (sen yaw · cos pitch, sen pitch, −cos yaw · cos pitch); direita = (cos yaw, 0, sen yaw) |
+| Altura do chão | `0xCBD930`: `float (site, float x, float z)` | fora do mapa devolve a altura da borda |
+| Material do chão | `0xEDB090` (id) e `0xED8F10` (nome) | |
+| Limites do mapa | site + `0x2C58` | x0, z0, largura, fundo, em células; célula em +`0x3A54` (0,25 m) |
+| Páginas do terreno | site + `0x41C0` / `0x41D8` | versão que se tem / versão mais nova, por página de 32 × 32 células |
 
 ## DLL
 

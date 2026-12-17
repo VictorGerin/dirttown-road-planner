@@ -185,6 +185,8 @@ end
 
 local function _render_unused(dt: number)
 	if not ready() then return end
+	-- the DLL draws the stakes, the road line and the arrow itself when it finds the game's camera
+	if roadplanner.native_view and roadplanner.native_view() then return end
 	local me0 = loader.player_pos()
 	if me0 ~= nil then draw_points(me0) end
 	local text, progress, done, seed = roadplanner.status()

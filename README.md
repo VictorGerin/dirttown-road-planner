@@ -10,10 +10,11 @@ Mod para **Dirt Town** que planeja estradas pelo terreno e marca as estacas no j
   - **mini mapa** do relevo onde você clica no início, no fim e nas sugestões (ou marca a pé, com teclas);
   - **prévia** colorida por corte e aterro no mapa e no perfil;
   - **semente** editável e projeto salvo, para repetir o mesmo traçado;
-  - estacas 3D (`loader.marker`) e terraplenagem automática opcional (`terrain.flatten`).
+  - **estacas no mundo**: hastes, linha da estrada e seta até a próxima estaca, com corte e aterro ao vivo, a pé e sem carrinho;
+  - terraplenagem automática opcional (`terrain.flatten`).
 
 > **Estado:** o núcleo, o simulador e os testes rodam e passam fora do jogo. A DLL compila com o SDK do Mod Loader 4.x,
-> mas **ainda não foi testada dentro do jogo**. Veja [docs/roadmap.md](docs/roadmap.md).
+> e o painel já rodou no jogo, mas **as estacas desenhadas na tela ainda não foram testadas dentro do jogo**. Veja [docs/roadmap.md](docs/roadmap.md).
 
 ![Traçado equilibrado no terreno sintético](docs/img/plano_equilibrado.png)
 
@@ -92,7 +93,7 @@ Com 300 alturas por tick, 150 ticks = 2,5 s de jogo.
 ## No jogo
 
 Veja [docs/instalacao.md](docs/instalacao.md). Resumo: Mod Loader 4.x com `extended luau = true`, a pasta
-`mod/road_planner` em `Dirt Town\mods\`, e o script Luau ligado a uma máquina (um "GPS de topografia").
+`mod/road_planner` em `Dirt Town\mods\`. O carrinho de topografia só é preciso para o `Ctrl+U`.
 
 | Tecla (padrão) | Ação |
 |---|---|
@@ -101,7 +102,8 @@ Veja [docs/instalacao.md](docs/instalacao.md). Resumo: Mod Loader 4.x com `exten
 | `Ctrl+P` / `Ctrl+O` / `Ctrl+I` | adiciona ponto obrigatório / de preferência / área a evitar onde você está |
 | `Ctrl+Backspace` | remove a sugestão mais próxima |
 | `Ctrl+L` | calcula |
-| `Ctrl+U` | terraplenagem automática ao longo das estacas (host) |
+| `Ctrl+H` | mostra / esconde as estacas no mundo |
+| `Ctrl+U` | terraplenagem automática ao longo das estacas (host, com o carrinho) |
 
 ## Documentação
 
