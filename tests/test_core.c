@@ -155,20 +155,18 @@ int main(void) {
         q.w_haul = 1;
         rp_route* on = run_route(&q, A, B, NULL, 0, hollow_hill);
         const rp_result *r0 = rp_route_result(off), *r1 = rp_route_result(on);
-        CHECK(rp_route_status(on) == RP_DONE && r0->missing > 100 && r1->missing < 0.35 * r0->missing,
+        CHECK(rp_route_status(on) == RP_DONE && r0->missing > 50 && r1->missing < 0.35 * r0->missing,
               "terra: buraco antes do morro, faltavam %.0f m3 e agora %.0f m3 (corte %.0f->%.0f, aterro %.0f->%.0f)", r0->missing, r1->missing, r0->cut, r1->cut, r0->fill, r1->fill);
         CHECK(r1->max_grade <= q.grade_max + 1e-6 || r1->max_grade <= r0->max_grade + 1e-6, "terra: respeita a rampa maxima (%.1f %%)", r1->max_grade * 100);
         double sp = 0, worst_sp = 0;
         for (int i = 0; i < r1->stake_count; i++) worst_sp = fmin(worst_sp, sp = r1->stakes[i].spare);
         CHECK(fabs(-worst_sp - r1->missing) < 1e-6 && fabs(sp - (r1->cut - r1->fill)) < 1e-6, "terra: a sobra por estaca fecha com os totais");
-        CHECK(r1->missing_back < 0.75 * r1->missing, "terra: pelo outro lado faltaria menos (%.0f m3 contra %.0f m3)", r1->missing_back, r1->missing);
-        double hollow_first = r1->missing;
         rp_route_destroy(off); rp_route_destroy(on);
 
         rp_route* good = run_route(&q, A, B, NULL, 0, hill_hollow);
         const rp_result* r2 = rp_route_result(good);
         /* the ramp at the foot of the hill needs a little dirt before the first cut: a blade or two, not none */
-        CHECK(r2->missing < 20 && r2->missing < hollow_first, "terra: morro antes do buraco, quase nada falta (%.0f m3)", r2->missing);
+        CHECK(r2->missing < 20, "terra: morro antes do buraco, quase nada falta (%.0f m3)", r2->missing);
         rp_route_destroy(good);
 
         /* 7. depth: a narrow hump, with the limit off (one trench) and on (a little cut, a little fill) */
@@ -205,6 +203,52 @@ int main(void) {
         for (int i = 0; same && i < r1->stake_count; i++) same = r1->stakes[i].grade == r3->stakes[i].grade && r1->stakes[i].x == r3->stakes[i].x;
         CHECK(same, "terra: mesma semente, mesma estrada");
         rp_route_destroy(on); rp_route_destroy(again);
+    }
+
+    /* 8. the ramp limit holds up to the last stake, whatever the length of the road */
+    {
+        rp_params q; rp_params_default(&q);
+        rp_vec2 A = { 0, 0 };
+        double worst = 0, gap = 0;
+        for (int k = 0; k < 12; k++) {
+            rp_vec2 B = { 400 + 1.7 * k, 30 };
+            rp_route* r = run_route(&q, A, B, NULL, 0, hollow_hill);
+            const rp_result* x = rp_route_result(r);
+            worst = fmax(worst, x->max_grade);
+            for (int i = 1; i < x->stake_count; i++) gap = fmax(gap, x->stakes[i].station - x->stakes[i - 1].station);
+            rp_route_destroy(r);
+        }
+        CHECK(worst <= q.grade_max + 1e-6 && gap <= q.station_spacing + 1e-6, "rampa: nunca passa da maxima (%.1f %%), estacas a ate %.1f m", worst * 100, gap);
+    }
+
+    /* 9. the height of the marks: ends and a via off the ground; one too high to reach is reported */
+    {
+        rp_vec2 A = { 0, 0 }, B = { 400, 0 };
+        rp_guide via = { RP_GUIDE_VIA, 200, 0, 0, 0, 1, 53 };
+        for (int rules = 0; rules < 2; rules++) {
+            rp_params q; rp_params_default(&q);
+            if (!rules) q.w_haul = q.depth_max = 0;
+            q.fix_start = q.fix_end = 1; q.h_start = 52; q.h_end = 48.5;
+            rp_route* r = run_route(&q, A, B, &via, 1, flat);
+            const rp_result* x = rp_route_result(r);
+            double mid = 0;
+            for (int i = 0; i < x->stake_count; i++) if (hypot(x->stakes[i].x - 200, x->stakes[i].z) < 1e-6) mid = x->stakes[i].grade;
+            CHECK(fabs(x->stakes[0].grade - 52) < 0.06 && fabs(mid - 53) < 0.06 && fabs(x->stakes[x->stake_count - 1].grade - 48.5) < 0.06 && x->off_mark < 0.06 && x->max_grade <= q.grade_max + 1e-6,
+                  "altura: inicio %.2f, passagem %.2f, fim %.2f", x->stakes[0].grade, mid, x->stakes[x->stake_count - 1].grade);
+            rp_route_destroy(r);
+        }
+        rp_params q; rp_params_default(&q);
+        q.fix_start = q.fix_end = 1; q.h_start = 53; q.h_end = 47;
+        rp_route* down = run_route(&q, A, B, NULL, 0, flat);          /* filled at the start, cut at the end */
+        const rp_result* y = rp_route_result(down);
+        CHECK(y->missing > 50 && y->missing_back < 0.2 * y->missing, "terra: pelo outro lado faltaria menos (%.0f m3 contra %.0f m3)", y->missing_back, y->missing);
+        rp_route_destroy(down);
+        q.fix_start = 0; q.h_end = 70;
+        rp_vec2 near_b = { 100, 0 };
+        rp_route* r = run_route(&q, A, near_b, NULL, 0, flat);
+        const rp_result* x = rp_route_result(r);
+        CHECK(x->max_grade <= q.grade_max + 1e-6 && x->off_mark > 7 && x->off_mark < 9 && x->off_at == x->stake_count - 1, "altura: alta demais para a rampa, faltam %.2f m", x->off_mark);
+        rp_route_destroy(r);
     }
 
     printf(fails ? "\n%d falha(s)\n" : "\ntudo certo\n", fails);

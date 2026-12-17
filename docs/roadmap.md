@@ -16,10 +16,13 @@
 - [x] Painel em três etapas (marcar, ajustar, construir), com modelos prontos, desfazer e larguras que cabem em qualquer tela
 - [x] Andamento da obra: a estaca fica pronta sozinha quando o chão chega à altura
 - [x] Cortar primeiro, aterrar depois: greide e caminho que deixam a sobra de terra antes do aterro
+- [x] Altura da estrada no início, no fim e nos pontos de passagem; subida máxima respeitada até a última estaca
+- [x] Ajustes com nomes de uso (trilha, comum, caminhão pesado), recálculo automático e ajustes guardados entre jogos
 
 ## Próximo
 
-- [ ] **Testar no jogo:** estacas na tela, painel em três etapas, andamento da obra, nomes dos materiais em `terrain.material`, campos `[scripts]` do formato 2, desempenho real de `terrain.height`
+- [x] Varas de marcação do próprio jogo fincadas nas estacas, na altura da estrada (`planting.cpp`, `sticks.cpp`)
+- [ ] **Testar no jogo:** varas fincadas pelo painel, estacas na tela, painel em três etapas, andamento da obra, nomes dos materiais em `terrain.material`, campos `[scripts]` do formato 2, desempenho real de `terrain.height`
 - [ ] Item "GPS de topografia" pronto no formato 2 do jogo (modelo simples)
 - [ ] Arrastar pontos já marcados no mini mapa; reordenar os pontos obrigatórios
 - [ ] Clicar numa estaca no perfil e destacá-la no mundo

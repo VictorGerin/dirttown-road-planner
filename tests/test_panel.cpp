@@ -5,6 +5,7 @@
 #include "../mod/src/state.h"
 #include "../mod/src/ui.h"
 #include "../mod/src/game_view.h"
+#include "../mod/src/sticks.h"
 #include <thread>
 
 static int bad = 0;
@@ -28,6 +29,25 @@ Read Height(uintptr_t, double x, double z, double* h) {
 double Soil(uintptr_t, double, double, double) { return 1; }
 }
 namespace camera { bool Init(const MLApi*) { return false; } bool Get(uintptr_t, ViewCam*) { return false; } }
+
+// ---- the game's sticks: its rules (256 in a group, none too close to another, an id never used again)
+static std::vector<sticks::Stick> g_grp[sticks::GROUPS];
+static bool g_grp_road[sticks::GROUPS];
+static uint32_t g_next_id = 1;
+namespace sticks {
+bool Init(const MLApi*) { return true; }
+bool Ready() { return true; }
+int Read(uintptr_t, int k, Stick* out, bool* road) { std::copy(g_grp[k].begin(), g_grp[k].end(), out); *road = g_grp_road[k]; return (int)g_grp[k].size(); }
+bool Apply(uintptr_t, const Edit& e) {
+    auto& g = g_grp[e.group];
+    if (e.op == MODE) { g_grp_road[e.group] = e.road != 0; return true; }
+    if (e.op == PULL) { size_t n = g.size(); std::erase_if(g, [&](const Stick& s) { return s.id == e.id; }); return g.size() < n; }
+    if (g.size() >= FULL) return false;
+    for (auto& v : g_grp) for (auto& s : v) if (hypot(s.x - e.x, s.z - e.z) < 0.5) return false;
+    g.push_back({ e.x, e.z, e.mark, e.mark, 0, g_next_id++ });
+    return true;
+}
+}
 
 static bool g_alt = true;                          // Alt held: most checks use the mouse
 bool AltHeld() { return g_alt; }
@@ -94,7 +114,7 @@ static bool Fits(float w, float h) {
 }
 
 // a click on the button with this id in a window: found by asking every few pixels would be slow, so by its rectangle
-static bool Click(const char* label, float w, float h) {
+static bool ClickSeen(const char* label, float w, float h) {
     ImGuiWindow* b = Find(true);
     ImGuiID id = b->GetID(label);
     for (float y = b->InnerRect.Min.y + 3; y < b->InnerRect.Max.y; y += 8)
@@ -104,8 +124,34 @@ static bool Click(const char* label, float w, float h) {
             Frame(w, h, ImVec2(x, y), true); Frame(w, h, ImVec2(x, y), false);
             return true;
         }
+    return false;
+}
+static bool Click(const char* label, float w, float h) {   // where the panel is, then from the top down
+    if (ClickSeen(label, w, h)) return true;
+    ImGuiWindow* b = Find(true);
+    for (float y = 0; ; y += b->InnerRect.GetHeight() * 0.7f) {
+        b->Scroll.y = y; Frame(w, h); Frame(w, h);
+        if (ClickSeen(label, w, h)) return true;
+        if (y >= b->ScrollMax.y) break;
+    }
     printf("     botao nao encontrado: %s\n", label);
     return false;
+}
+// a slider of a mark's height (inside PushID(id)), pressed at t (0 to 1) of its width
+static bool Drag(int id, float t, float w, float h) {
+    ImGuiWindow* b = Find(true);
+    ImGuiID want = ImHashStr("##up", 0, b->GetID(id));
+    for (float s = 0; ; s += b->InnerRect.GetHeight() * 0.7f) {
+        b->Scroll.y = s; Frame(w, h); Frame(w, h);
+        for (float y = b->InnerRect.Min.y + 3; y < b->InnerRect.Max.y; y += 8) {
+            ImVec2 at(b->WorkRect.Min.x + 7 + (b->WorkRect.GetWidth() - 14) * t, y);
+            Frame(w, h, at);
+            if (ImGui::GetCurrentContext()->HoveredId != want) continue;
+            Frame(w, h, at, true); Frame(w, h, at, true); Frame(w, h, at);
+            return true;
+        }
+        if (s >= b->ScrollMax.y) return false;
+    }
 }
 
 // ---- a small renderer, to look at the panel
@@ -163,6 +209,7 @@ int main(int argc, char** argv) {
     static MLApi api{};
     api.ImGui = FakeImGui; api.PlayerPos = FakePos;
     api.FreeMouse = [](const char*, int on) { g_free = on; }; api.Toast = [](const char*) {}; api.NoticeBottom = [] { return 0.0f; };
+    api.Log = [](const char*, const char*, ...) {};
     ml = &api;
     rp_params_default(&g_params);
     ImGui::CreateContext();
@@ -261,6 +308,7 @@ int main(int argc, char** argv) {
     // ---- the dirt: the checkbox, the other end, the project file
     ok(g_snap.stakes.size() > 2 && g_params.w_haul == 1, "cortar primeiro vem ligado");
     g_step = S_ADJUST; Frame(1920, 1080); Frame(1920, 1080);
+    g_auto = false;
     int rev = g_rev;
     ok(Click("Cortar primeiro, aterrar depois", 1920, 1080) && g_params.w_haul == 0 && g_rev == rev + 1, "a caixa desliga e pede novo plano");
     ok(g_params.depth_max == 0.5 && Click("Evitar cortes fundos", 1920, 1080) && g_params.depth_max == 0, "evitar cortes fundos vem ligado e desliga");
@@ -270,17 +318,95 @@ int main(int argc, char** argv) {
     ok(g_params.w_haul == 0, "o projeto guarda a escolha");
     g_params.w_haul = 1; SaveProject(); g_params.w_haul = 0; LoadProject();
     ok(g_params.w_haul == 1, "e guarda ligada tambem");
-    Marks fwd = g_marks;
+
+    // ---- named choices, the way back to the defaults, the settings file
+    ok(Click("Trilha", 1920, 1080) && g_params.road_width == 4 && g_params.grade_max == 0.18, "Trilha muda largura e subida");
+    g_params.w_curve = 4; g_balance = 0.95f;
+    SaveSettings(); DefaultSettings();
+    ok(g_params.road_width == 6 && g_params.w_curve == 1.5, "o padrao volta");
+    LoadSettings();
+    ok(g_params.road_width == 4 && g_params.w_curve == 4 && fabsf(g_balance - 0.95f) < 1e-5f && !g_auto, "os ajustes ficam para o proximo jogo");
+    ok(Click("Voltar ao padrao", 1920, 1080) && g_params.road_width == 6 && g_balance == 0.5f, "o botao volta ao padrao");
+    g_params.depth_max = 0.7;
+
+    // ---- the height of the marks
+    size_t undos = g_undo.size();
+    ok(Drag(0, 0.7f, 1920, 1080) && g_marks.la.fixed && fabs(g_marks.la.h - Hill(g_marks.a.x, g_marks.a.z) - 2) < 0.11, "a altura do inicio: 2 m acima do chao");
+    ok(g_undo.size() == undos + 1, "um arraste e um passo do desfazer");
+    ok(Drag(1000, 0.4f, 1920, 1080) && g_marks.lb.fixed && g_marks.lb.h < Hill(g_marks.b.x, g_marks.b.z) - 0.9, "a altura do fim: 1 m abaixo");
+    ok(Drag(1, 0.6f, 1920, 1080), "a altura de um ponto de passagem");
+    Marks high = g_marks;
+    SaveProject(); g_marks.la = g_marks.lb = {}; for (Guide& q : g_marks.guides) q.lv = {}; LoadProject();
+    bool kept = g_marks.la.fixed && g_marks.lb.fixed && fabs(g_marks.la.h - high.la.h) < 1e-3 && fabs(g_marks.lb.h - high.lb.h) < 1e-3;
+    for (size_t i = 0; i < high.guides.size(); i++) kept &= g_marks.guides[i].lv.fixed == high.guides[i].lv.fixed;
+    ok(kept, "o projeto guarda as alturas");
+
+    // ---- a change plans again by itself, the road gets to the height, and the last result stays to compare
     Snapshot found = g_snap;
+    g_auto = true; g_flat = 0; g_mound = false; g_quit = false;
+    { std::thread again(Worker);
+      Frame(1920, 1080);
+      ok(!g_snap.done && g_before.has && g_before.length == found.length, "mudou, recalcula sozinho");
+      bool ready = false;
+      for (int i = 0; i < 3000 && !ready; i++) { ReadGround(1); Sleep(5); std::lock_guard<std::mutex> lk(g_mx); ready = g_snap.done; }
+      g_quit = true; again.join();
+      ok(ready && fabs(g_snap.stakes.front().grade - high.la.h) < 0.1 && fabs(g_snap.stakes.back().grade - high.lb.h) < 0.1, "a estrada comeca e termina na altura pedida"); }
+    Frame(1920, 1080);
+    ok(g_snap.done, "e nao recalcula sem mudanca");
+    g_auto = false;
+    Sleep(110); BuildWorld(1);
+    {   // ---- the game's own sticks, one at every stake
+        g_grp[0].push_back({ 5000, 5000, 1, 1, 0, g_next_id++ });       // the player's
+        auto run = [](int ask) { g_sticks_ask = ask; for (int i = 0; i < 400; i++) PlantTick(1); };
+        auto fits = [] {
+            if (g_grp[1].size() != g_snap.stakes.size() || !g_grp_road[1]) return false;
+            for (size_t i = 0; i < g_grp[1].size(); i++)
+                if (fabs(g_grp[1][i].x - g_snap.stakes[i].x) > 0.01 || fabs(g_grp[1][i].mark - g_snap.stakes[i].grade) > 0.001) return false;
+            return true;
+        };
+        PlantTick(1);
+        run(1);
+        ok(fits() && g_grp[0].size() == 1, "uma vara em cada estaca, na altura da estrada, numa cor vazia");
+        uint32_t id = g_grp[1].front().id;
+        run(1);
+        ok(fits() && g_grp[1].front().id != id, "fincar de novo troca as varas, sem repetir");
+        Snapshot was = g_snap;
+        for (auto& s : g_snap.stakes) { s.x += 3; s.grade += 1; }
+        run(1);
+        ok(fits(), "estrada nova: as varas antigas saem");
+        PlantTick(2); PlantTick(1);                                   // the map loaded again: what was planted is forgotten
+        run(1);
+        ok(fits(), "depois de recarregar o mapa, as varas da mesma estrada sao reconhecidas");
+        g_snap = was;
+        run(2);
+        ok(g_grp[1].empty() && g_grp[0].size() == 1, "tirar leva so as varas do mod");
+        for (int k = 1; k < sticks::GROUPS; k++) g_grp[k].push_back({ 6000.f + k * 9, 0, 1, 1, 0, g_next_id++ });
+        run(1);
+        size_t total = 0; for (auto& g : g_grp) total += g.size();
+        ok(total == 8 && strstr(g_sticks_note, "8 cores"), "sem cor vazia, nao mexe nas varas do jogador");
+        for (int k = 1; k < sticks::GROUPS; k++) g_grp[k].clear();
+        while (g_snap.stakes.size() <= 300) { rp_stake s = g_snap.stakes.back(); s.x += 5; g_snap.stakes.push_back(s); }
+        run(1);
+        ok(g_grp[1].size() == 256 && strstr(g_sticks_note, "Faltaram"), "estrada longa: para em 256 e avisa");
+        g_snap = was; g_grp[1].clear();
+        g_sticks_can = true; g_step = S_BUILD;
+        Find(true)->Scroll.y = 0; Frame(1920, 1080); Frame(1920, 1080);
+        ok(Click("Fincar as varas", 1920, 1080) && g_sticks_ask == 1, "botao pede as varas");
+        g_sticks_ask = 0;
+        snprintf(g_sticks_note, sizeof g_sticks_note, "256 varas no grupo amarelo (Yellow). Faltaram 999: cada cor aceita 256. Aumente a distancia entre estacas.");
+        g_step = S_ADJUST; Frame(1920, 1080);
+    }
+    Marks fwd = g_marks;
+    found = g_snap;
     g_plan_rev = g_rev;
     g_snap.missing = 1234; g_snap.missing_back = 300; g_snap.short_at = 128;
     Find(true)->Scroll.y = 0; Frame(1920, 1080); Find(true)->Scroll.y = 1e6f; Frame(1920, 1080); Frame(1920, 1080);
     ok(Click("Comecar pelo outro lado", 1920, 1080) && g_marks.a.x == fwd.b.x && g_marks.b.z == fwd.a.z &&
        g_marks.guides.front().x == fwd.guides.back().x && !g_snap.done, "comecar pelo outro lado troca as pontas e planeja");
     Undo();
-    ok(g_marks.a.x == fwd.a.x && g_marks.guides.front().x == fwd.guides.front().x, "desfazer volta as pontas");
+    ok(g_marks.a.x == fwd.a.x && g_marks.la.h == fwd.la.h && g_marks.guides.front().x == fwd.guides.front().x, "desfazer volta as pontas");
     rp_route_destroy(g_rt); g_rt = nullptr;
-    g_snap = found; g_snap.deep_cut = g_snap.deep_fill = 12.34; g_snap.cut_at = g_snap.fill_at = 128; g_snap.missing = 1234; g_snap.missing_back = 300; g_snap.short_at = 128;   // the longest texts, for the layout
+    g_snap = found; g_snap.deep_cut = g_snap.deep_fill = 12.34; g_snap.cut_at = g_snap.fill_at = 128; g_snap.missing = 1234; g_snap.missing_back = 300; g_snap.short_at = 128; g_snap.off_mark = 12.3; g_snap.off_at = 128;   // the longest texts, for the layout
     g_plan_rev = g_rev;
     Find(true)->Scroll.y = 0;
 
@@ -341,6 +467,14 @@ int main(int argc, char** argv) {
                 for (int i = 0; i < 3; i++) Frame((float)W, (float)H);
                 char p[300]; snprintf(p, sizeof p, "%s\\painel_%s%d.bmp", argv[1], small ? "pequeno" : "", g_step + 1);
                 Draw(p, W, H);
+                if (g_step != S_ADJUST) continue;          // longer than the screen: its other pages too
+                for (int page = 1; page < 4; page++) {
+                    Find(true)->Scroll.y = page * 0.9f * Find(true)->InnerRect.GetHeight();
+                    for (int i = 0; i < 2; i++) Frame((float)W, (float)H);
+                    snprintf(p, sizeof p, "%s\\painel_%s2%c.bmp", argv[1], small ? "pequeno" : "", 'a' + page);
+                    Draw(p, W, H);
+                }
+                Find(true)->Scroll.y = 0;
             }
     printf(bad ? "%d ERROS\n" : "painel: tudo ok\n", bad);
     return bad ? 1 : 0;

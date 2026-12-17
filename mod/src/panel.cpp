@@ -2,6 +2,8 @@
 #include "state.h"
 #include "ui.h"
 
+#include <algorithm>
+
 static bool Planning() {
     return g_rt && rp_route_status(g_rt) != RP_DONE && rp_route_status(g_rt) != RP_FAILED;
 }
@@ -16,12 +18,18 @@ static void PlanButton() {
     }
 }
 
+template <class... A> static const char* Format(const char* fmt, A... a) {
+    static char t[256];
+    snprintf(t, sizeof t, fmt, a...);
+    return t;
+}
+
 static const double ENOUGH = 20;                   // m3: less than this is a few blades of dirt
 
 // what was found, and whether the marks or weights changed since
 static void Result() {
     if (!g_snap.done) return;
-    ui::Text("Estrada de %.0f m, rampa maxima %.1f %%. Cortar %.0f m3, aterrar %.0f m3.",
+    ui::Text("Estrada de %.0f m, subida de ate %.1f %%. Cortar %.0f m3, aterrar %.0f m3.",
              g_snap.length, g_snap.max_grade * 100, g_snap.cut, g_snap.fill);
     if (g_snap.cut_at >= 0 && g_snap.deep_cut >= 0.05) ui::Text("Corte mais fundo: %.2f m, na estaca E%d.", g_snap.deep_cut, g_snap.cut_at);
     if (g_snap.fill_at >= 0 && g_snap.deep_fill >= 0.05) ui::Text("Aterro mais alto: %.2f m, na estaca E%d.", g_snap.deep_fill, g_snap.fill_at);
@@ -33,6 +41,11 @@ static void Result() {
             if (ui::Wide("Comecar pelo outro lado")) { SwapEnds(); StartPlan(); return; }
         }
     }
+    if (g_snap.off_mark >= 0.15)
+        ui::Text("Na estaca E%d a estrada fica a %.1f m da altura pedida: aumente a subida maxima ou mude a altura.", g_snap.off_at, g_snap.off_mark);
+    if (g_before.has)
+        paper::Note(Format("Antes: %.0f m, subida %.1f %%, cortar %.0f m3, aterrar %.0f m3, corte de ate %.2f m.", g_before.length,
+                           g_before.max_grade * 100, g_before.cut, g_before.fill, g_before.deep_cut));
     if (g_rev != g_plan_rev) paper::Note("Voce mudou algo depois deste calculo: planeje de novo para atualizar.");
 }
 
@@ -85,52 +98,138 @@ static void StepMark(const double* me) {
 }
 
 // ------------------------------------------------------------------ 2: adjust
-static void StepAdjust() {
-    static const char* const presets[] = { "Curta", "Equilibrada", "Menos terra" };
-    static const float value[] = { 0.05f, 0.5f, 0.95f };
-    int on = -1;
-    for (int i = 0; i < 3; i++) if (fabsf(g_balance - value[i]) < 0.005f) on = i;
-    int p = ui::Grid(presets, on);
-    if (p >= 0 && p != on) { g_balance = value[p]; g_rev++; }
+static bool Near(double a, double b) { return fabs(a - b) < 0.005; }
 
-    rp_params& q = g_params;
-    auto slide = [](const char* id, const char* label, double* v, double unit, float lo, float hi, const char* fmt) {
-        float f = (float)(*v / unit);
-        if (!ui::Slider(id, label, &f, lo, hi, fmt)) return false;
-        *v = f * unit;
+// a few named values for one number; none is lit when the number is another one (an old project)
+template <int N> static bool Choice(const char* title, const char* const (&names)[N], const double (&values)[N], double* v) {
+    paper::Sub(title);
+    int on = -1;
+    for (int i = 0; i < N; i++) if (Near(*v, values[i])) on = i;
+    ImGui::PushID(title);
+    int hit = ui::Grid(names, on);
+    ImGui::PopID();
+    if (hit < 0 || hit == on) return false;
+    *v = values[hit];
+    g_rev++;
+    return true;
+}
+
+static bool Measure(const char* id, const char* label, double* v, double unit, float lo, float hi, const char* fmt) {
+    float f = (float)(*v / unit);
+    if (!ui::Slider(id, label, &f, lo, hi, fmt)) return false;
+    *v = f * unit;
+    g_rev++;
+    return true;
+}
+
+// the road's height at one mark, shown from the ground as it is now and kept as an absolute height: digging there
+// does not move it
+static void MarkHeight(const char* name, int id, const WorldPlan::Flag* f, Level* lv) {
+    static int dragged = -1;                       // one step of undo for a whole drag
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) dragged = -1;
+    if (!f || !f->read) return;
+    float up = lv->fixed ? (float)(lv->h - f->ground) : 0;
+    ImGui::PushID(id);
+    if (ui::Slider("##up", name, &up, -5, 5, "%+.1f")) {
+        if (dragged != id) { PushUndo(); dragged = id; }
+        up = roundf(up * 10) / 10;
+        lv->fixed = fabsf(up) >= 0.05f;            // 0: whatever the ground is
+        lv->h = lv->fixed ? f->ground + up : 0;
         g_rev++;
-        return true;
+    }
+    ImGui::PopID();
+}
+
+static void Heights() {
+    std::shared_ptr<const WorldPlan> w = World();
+    auto flag = [&](int kind, double x, double z) -> const WorldPlan::Flag* {
+        if (w) for (auto& f : w->flags) if (f.kind == kind && f.x == x && f.z == z) return &f;
+        return nullptr;                            // just marked: the tick has not read its ground yet
     };
-    slide("##wd", "Largura da estrada (m)", &q.road_width, 1, 3, 20, "%.1f");
-    if (slide("##gm", "Rampa maxima %", &q.grade_max, 0.01, 2, 30, "%.1f")) q.grade_ideal = fmin(q.grade_ideal, fmax(q.grade_max - 0.005, 0.01));
+    Marks& m = g_marks;
+    if (!w || w->flags.empty() || !w->flags[0].read) return;
+    paper::Sub("Altura da estrada em cada marca (m)");
+    if (m.has_a) MarkHeight("Inicio", 0, flag(-2, m.a.x, m.a.z), &m.la);
+    int vias = 0;
+    for (Guide& g : m.guides) if (g.kind == RP_GUIDE_VIA) {
+        char name[16]; snprintf(name, sizeof name, "Passar P%d", ++vias);
+        MarkHeight(name, vias, flag(RP_GUIDE_VIA, g.x, g.z), &g.lv);
+    }
+    if (m.has_b) MarkHeight("Fim", 1000, flag(-1, m.b.x, m.b.z), &m.lb);
+    paper::Note("0 = no chao. Mais = aterrar ate la. Menos = cortar ate la.");
+}
+
+static void StepAdjust() {
+    rp_params& q = g_params;
+
+    // the result in one line beside the map: the sliders below do not move when it changes
+    if (Planning()) ui::Text("Calculando: %.0f %%", g_progress * 100);
+    else if (g_snap.done) ui::Text("%.0f m  |  cortar %.0f m3  |  aterrar %.0f m3", g_snap.length, g_snap.cut, g_snap.fill);
+    else ui::Text("Ainda sem estrada planejada.");
+
+    paper::Sub("Para que serve a estrada");
+    static const char* const uses[] = { "Trilha", "Comum", "Caminhao pesado" };
+    static const struct { double width, grade, depth; } use[] = { { 4, 0.18, 0.5 }, { 6, 0.12, 0.5 }, { 8, 0.08, 1 } };
+    int on = -1;
+    for (int i = 0; i < 3; i++) if (Near(q.road_width, use[i].width) && fabs(q.grade_max - use[i].grade) < 5e-4 && Near(q.depth_max, use[i].depth)) on = i;
+    int u = ui::Grid(uses, on);
+    if (u >= 0 && u != on) {
+        q.road_width = use[u].width; q.grade_max = use[u].grade; q.grade_ideal = 0.75 * q.grade_max; q.depth_max = use[u].depth;
+        g_rev++;
+    }
+    Measure("##wd", "Largura (m)", &q.road_width, 1, 3, 20, "%.1f");
+    double was = q.grade_max;
+    if (Measure("##gm", "Subida maxima (%)", &q.grade_max, 0.01, 2, 30, "%.1f")) q.grade_ideal *= q.grade_max / was;
+    paper::Note(Format("%.0f %% sobe %.1f m a cada 10 m. Menos subida pede mais terra ou mais volta.", q.grade_max * 100, q.grade_max * 10));
     bool limit = q.depth_max > 0;
     if (ImGui::Checkbox("Evitar cortes fundos", &limit)) { q.depth_max = limit ? 0.5 : 0; g_rev++; }
     if (limit) {
-        slide("##dm", "Corte ou aterro ate (m)", &q.depth_max, 1, 0.2f, 3, "%.1f");
-        paper::Note("So passa disso onde a rampa maxima obriga: ai, aumente a rampa maxima.");
+        Measure("##dm", "Corte ou aterro ate (m)", &q.depth_max, 1, 0.2f, 3, "%.1f");
+        paper::Note("So passa disso onde a subida maxima ou a altura de uma marca obriga.");
     }
+
+    Heights();
+
+    static const char* const goals[] = { "Curta", "Equilibrada", "Menos terra" };
+    static const double goal[] = { 0.05, 0.5, 0.95 };
+    double balance = g_balance;
+    if (Choice("O que importa mais", goals, goal, &balance)) g_balance = (float)balance;
+    static const char* const bends[] = { "Livres", "Normais", "Suaves" };
+    static const double bend[] = { 0.5, 1.5, 4 };
+    Choice("Curvas (suaves pedem mais terra)", bends, bend, &q.w_curve);
+    static const char* const rocks[] = { "Tanto faz", "Evitar", "Fugir" };
+    static const double rock[] = { 0, 0.5, 2 };
+    Choice("Rocha e lama", rocks, rock, &q.w_soil);
     bool haul = q.w_haul > 0;
     if (ImGui::Checkbox("Cortar primeiro, aterrar depois", &haul)) { q.w_haul = haul ? 1 : 0; g_rev++; }
     paper::Note("A terra que sobra fica no comeco: o trator so empurra para a frente.");
+
+    // a change here plans again by itself once there is a road, when the mouse lets go
+    ImGui::Checkbox("Recalcular sozinho ao mudar", &g_auto);
+    if (g_auto && g_rev != g_plan_rev && (g_snap.done || Planning()) && g_marks.has_a && g_marks.has_b && !ImGui::IsAnyItemActive()) StartPlan();
     PlanButton();
-    if (ui::Wide("Tentar outro caminho") && !Planning()) { g_seed++; g_seed_random = false; StartPlan(); }
+    static const char* const more_[] = { "Tentar outro caminho", "Voltar ao padrao" };
+    int k = ui::Grid(more_);
+    if (k == 0 && !Planning()) { g_seed++; g_seed_random = false; StartPlan(); }
+    if (k == 1) { DefaultSettings(); g_rev++; }
     if (Planning() || !g_snap.done) paper::Note(g_status);
     Result();
 
     static bool more = false;
     if (!ui::Fold("Avancado", "adv", &more)) return;
+    static const char* const fine[] = { "Rapido", "Normal", "Detalhado" };
+    static const double cell[] = { 8, 4, 2 };
+    Choice("Calculo", fine, cell, &q.cell_fine);
+    Measure("##sp", "Distancia entre estacas (m)", &q.station_spacing, 1, 5, 50, "%.0f");
     if (ui::Slider("##bal", "Curta  <->  Menos terra", &g_balance, 0, 1, "%.2f")) g_rev++;
-    if (slide("##gi", "Rampa ideal %", &q.grade_ideal, 0.01, 1, 20, "%.1f")) q.grade_max = fmax(q.grade_max, q.grade_ideal + 0.005);
-    slide("##gr", "Peso da rampa", &q.w_grade, 1, 0, 20, "%.1f");
-    slide("##cu", "Suavidade das curvas", &q.w_curve, 1, 0, 10, "%.1f");
-    slide("##so", "Evitar rocha / lama", &q.w_soil, 1, 0, 5, "%.1f");
-    slide("##cf", "Resolucao final (m)", &q.cell_fine, 1, 1, 16, "%.0f");
-    slide("##sp", "Entre estacas (m)", &q.station_spacing, 1, 5, 50, "%.0f");
+    float from = (float)(100 * q.grade_ideal / q.grade_max);
+    if (ui::Slider("##gi", "Subida sem custo (% da maxima)", &from, 10, 100, "%.0f")) { q.grade_ideal = q.grade_max * from / 100; g_rev++; }
+    Measure("##gr", "Quanto evitar subidas fortes", &q.w_grade, 1, 0, 20, "%.1f");
     ui::Text("Semente (o mesmo numero repete o mesmo caminho)");
     ImGui::SetNextItemWidth(ui::Avail());
     if (ImGui::InputScalar("##seed", ImGuiDataType_U64, &g_seed)) g_rev++;
-    ImGui::Checkbox("Nova a cada calculo", &g_seed_random);
-    ImGui::Checkbox("Mostrar amostras no mapa", &g_show_samples);
+    ImGui::Checkbox("Sortear a cada calculo", &g_seed_random);
+    ImGui::Checkbox("Mostrar no mapa os pontos lidos", &g_show_samples);
 }
 
 // ------------------------------------------------------------------ 3: build
@@ -166,6 +265,16 @@ static void StepBuild(const double* me) {
             paper::Gauge("Prontas", n ? (float)w->done / n : 0, val, IM_COL32(40, 130, 40, 255));
             paper::Note("Uma estaca fica pronta sozinha quando o chao chega a 10 cm da altura dela.");
         } else paper::Note("Esta versao do jogo nao deixa medir o chao: confira a altura pelas estacas.");
+    }
+    if (g_sticks_can) {
+        paper::Sub("Varas de marcacao do jogo");
+        static const char* const what[] = { "Fincar as varas", "Tirar as varas" };
+        int hit = ui::Grid(what);
+        if (hit >= 0) g_sticks_ask = hit + 1;
+        if (g_sticks_note[0]) ui::Text("%s", g_sticks_note);
+        if (g_sticks_length > 0 && (fabs(g_sticks_length - g_snap.length) > 0.01 || fabs(g_sticks_cut - g_snap.cut) > 0.01))
+            paper::Note("A estrada mudou: finque de novo para atualizar as varas.");
+        else paper::Note("Uma vara em cada estaca, na altura da estrada. As suas varas nao mudam.");
     }
     paper::Sub("Perfil: chao marrom, estrada vermelha");
     DrawProfile(ImVec2(ui::Avail(), 120 * paper::S()));

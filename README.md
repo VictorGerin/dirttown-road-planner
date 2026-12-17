@@ -70,7 +70,7 @@ build\rp_sim.exe --alts 3 --balance 0.5 --out out
 |---|---|---|
 | `--balance` | — | 0 = estrada mais curta, 1 = menos terraplenagem |
 | `--seed`, `--alts` | 1, 1 | semente inicial e quantas alternativas (sementes seguidas) |
-| `--gmax`, `--gideal` | 0.12, 0.06 | rampa máxima e ideal (fração) |
+| `--gmax`, `--gideal` | 0.12, 0.09 | rampa máxima e ideal (fração) |
 | `--curve` | 1.5 | peso das curvas |
 | `--coarse`, `--fine` | 32, 4 | célula da grade grossa e da final (m) |
 | `--jitter` | 0.8 | quanto cada amostra se move dentro da célula (0..1) |

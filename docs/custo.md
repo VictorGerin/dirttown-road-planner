@@ -36,15 +36,19 @@ cada trecho começa e termina no terreno do ponto.
 | Barra | Parâmetro |
 |---|---|
 | **Curta ↔ Menos terra** | `rp_params_balance(b)`: `w_dist = 0,05 + 0,95·(1−b)`, `w_terra = 3·b`. `w_dist` nunca chega a 0, para o A\* continuar rápido |
-| Rampa ideal %, Rampa máxima % | `grade_ideal`, `grade_max` (6 % e 12 %) |
-| Peso da rampa | `w_grade` (4) |
-| Suavidade das curvas | `w_curve` (1,5) |
-| Evitar rocha / lama | `w_soil` (0,5) |
+| Subida máxima | `grade_max` (12 %): limite firme do greide |
+| Subida sem custo (% da máxima) | `grade_ideal` (75 % da máxima: 9 %) |
+| Quanto evitar subidas fortes | `w_grade` (4) |
+| Curvas: Livres, Normais, Suaves | `w_curve` (0,5, 1,5, 4) |
+| Rocha e lama: Tanto faz, Evitar, Fugir | `w_soil` (0, 0,5, 2) |
 | Evitar cortes fundos | `depth_max` (0,5 m; 0 = desligado) |
 | Cortar primeiro, aterrar depois | `w_haul` (1 ligado, 0 desligado) |
-| Largura da estrada | `road_width` (6 m): entra nos volumes |
-| Resolução final | `cell_fine` (4 m) |
-| Distância entre estacas | `station_spacing` (20 m) |
+| Largura | `road_width` (6 m): entra nos volumes |
+| Cálculo: Rápido, Normal, Detalhado | `cell_fine` (8, 4, 2 m) |
+| Distância entre estacas | `station_spacing` (até 20 m) |
+
+Os modelos de estrada mudam largura, subida máxima e limite de corte: Trilha (4 m, 18 %, 0,5 m), Comum (6 m, 12 %,
+0,5 m) e Caminhão pesado (8 m, 8 %, 1 m).
 
 ## Greide (perfil vertical)
 
@@ -52,10 +56,11 @@ O A\* só estima a terra passo a passo. Depois que o eixo está pronto:
 
 1. O eixo é suavizado (Chaikin, 2 passadas). Vértices em terreno acidentado não são cortados, para a curva não
    invadir a quina de um obstáculo.
-2. Estacas são marcadas a cada `station_spacing` e a altura de cada uma é lida no jogo.
+2. Estacas são marcadas em vãos iguais de até `station_spacing` em cada trecho (um vão curto no fim viraria um degrau) e a altura de cada uma é lida no jogo.
 3. Uma **programação dinâmica** escolhe a cota do greide em cada estaca, com passos de `grade_step` (5 cm). Ela
    minimiza Σ |greide − terreno| com |greide[i+1] − greide[i]| ≤ rampa_max × espaçamento, e as pontas presas no
-   terreno. Uma janela deslizante de mínimo deixa o cálculo em O(estacas × alturas).
+   terreno ou na altura escolhida (`h_start`, `h_end`, `rp_guide.height`). Se a rampa não deixa chegar lá, para na altura
+   mais próxima e `off_mark` diz quanto faltou. O A\* não olha essas alturas: só o greide. Uma janela deslizante de mínimo deixa o cálculo em O(estacas × alturas).
 4. Corte e aterro de cada estaca = |delta| × largura × metade dos vãos vizinhos.
 
 ## Evitar cortes fundos

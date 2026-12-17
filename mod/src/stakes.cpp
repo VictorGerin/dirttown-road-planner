@@ -33,10 +33,11 @@ void BuildWorld(uintptr_t site) {
     if (!lk.owns_lock()) return;
     last = now;
     auto w = std::make_shared<WorldPlan>();
-    auto here = [&](double x, double z, double fallback) {
+    auto flag = [&](int kind, double x, double z, double radius, const Level& lv) {
         double h;
         ground::Read r = ground::Height(site, x, z, &h);
-        return r == ground::FAIL || r == ground::OUTSIDE ? fallback : h;
+        if (r == ground::FAIL || r == ground::OUTSIDE) h = me[1];
+        w->flags.push_back({ kind, x, z, h, radius, lv.fixed ? lv.h : h, r == ground::GOOD || r == ground::STALE });
     };
     w->half = g_params.road_width * 0.5;
     if (g_snap.done) {
@@ -56,9 +57,9 @@ void BuildWorld(uintptr_t site) {
             w->posts.push_back({ st[i].x, st[i].z, h, st[i].grade, -dz / l, dx / l, done });
         }
     }
-    if (g_marks.has_a) w->flags.push_back({ -2, g_marks.a.x, g_marks.a.z, here(g_marks.a.x, g_marks.a.z, me[1]), 0 });
-    if (g_marks.has_b) w->flags.push_back({ -1, g_marks.b.x, g_marks.b.z, here(g_marks.b.x, g_marks.b.z, me[1]), 0 });
-    for (const Guide& q : g_marks.guides) w->flags.push_back({ q.kind % 3, q.x, q.z, here(q.x, q.z, me[1]), q.r });
+    if (g_marks.has_a) flag(-2, g_marks.a.x, g_marks.a.z, 0, g_marks.la);
+    if (g_marks.has_b) flag(-1, g_marks.b.x, g_marks.b.z, 0, g_marks.lb);
+    for (const Guide& q : g_marks.guides) flag(q.kind % 3, q.x, q.z, q.r, q.lv);
     lk.unlock();
     std::lock_guard<std::mutex> lw(g_world_mx);
     g_world = w;
@@ -146,10 +147,17 @@ void DrawWorld(uintptr_t site) {
     for (const auto& f : w->flags) {
         int k = (f.kind + 2) % 5;
         double d = dist(f.x, f.z);
-        Line3(dl, v, f.x, f.ground, f.z, f.x, f.ground + 4, f.z, cols[k], 3 * S);
+        const double up = f.grade - f.ground, top = fmax(f.ground, f.grade) + 4;
+        Line3(dl, v, f.x, fmin(f.ground, f.grade), f.z, f.x, top, f.z, cols[k], 3 * S);
+        if (fabs(up) >= 0.05) {                    // a cross where the road will be
+            Line3(dl, v, f.x - 1.5, f.grade, f.z, f.x + 1.5, f.grade, f.z, cols[k], 4 * S);
+            Line3(dl, v, f.x, f.grade, f.z - 1.5, f.x, f.grade, f.z + 1.5, cols[k], 4 * S);
+        }
         float sx, sy;
-        if (!v.Point(f.x, f.ground + 4, f.z, &sx, &sy)) continue;
-        char t[64]; snprintf(t, sizeof t, "%s  %.0f m", names[k], d);
+        if (!v.Point(f.x, top, f.z, &sx, &sy)) continue;
+        char t[96];
+        if (fabs(up) >= 0.05) snprintf(t, sizeof t, "%s  %.0f m   estrada %.1f m %s do chao", names[k], d, fabs(up), up > 0 ? "acima" : "abaixo");
+        else snprintf(t, sizeof t, "%s  %.0f m", names[k], d);
         Tag(dl, ImVec2(sx, sy), t, cols[k], 14);
     }
     // the arrow: turns with the view, points to the nearest stake with work left

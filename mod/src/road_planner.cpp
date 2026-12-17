@@ -16,6 +16,7 @@
 // See docs/arquitetura.md and docs/interface.md.
 #include "state.h"
 #include "game_view.h"
+#include "sticks.h"
 
 #include <thread>
 
@@ -25,11 +26,14 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID) {
     g_self = h;
     DisableThreadLibraryCalls(h);
     if (!(ml = MLBind())) return TRUE;
-    rp_params_default(&g_params);
+    LoadSettings();
     ml->Log(MOD, ground::Init(ml) ? "terreno: lido direto do jogo, sem carrinho"
                                   : "terreno: versao do jogo desconhecida, precisa do carrinho de topografia");
     ml->Log(MOD, camera::Init(ml) ? "estacas: desenhadas na tela, pela camera do jogo"
                                   : "estacas: versao do jogo desconhecida, ficam so as marcas do script");
+    g_sticks_can = sticks::Init(ml);
+    ml->Log(MOD, g_sticks_can ? "varas: fincadas pela funcao do proprio jogo"
+                              : "varas: versao do jogo desconhecida, sem o botao de fincar");
     if (!ml->Subscribe(MOD, ML_TICK, (void*)&OnTick)) ml->Log(MOD, "sem o evento tick: teclas desligadas");
     if (!ml->Subscribe(MOD, ML_FRAME, (void*)&OnFrame)) ml->Log(MOD, "sem o evento frame: painel desligado");
     AddLuauFunctions();

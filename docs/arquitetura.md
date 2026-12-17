@@ -44,6 +44,7 @@ sequenceDiagram
 | Marcas e cálculo | `mod/src/planning.cpp` | própria (`Worker`) | início, fim, sugestões e desfazer; roda `rp_step` (A\*, DP) fora das threads do jogo |
 | Painel | `mod/src/panel.cpp`, `ui.h` | desenho | as três etapas; `ui.h` calcula as larguras pelo espaço que existe, para nada sair da folha |
 | Teclas | `mod/src/keys.cpp` | principal | início, fim, painel, calcular |
+| Varas do jogo | `mod/src/planting.cpp`, `sticks.cpp` | principal | finca e tira as varas de marcação pela função do próprio jogo, poucas por quadro; só mexe nas do mod |
 | Script | `mod/road_planner/scripts/road_planner.luau` | `step` e `render` | amostra o terreno, desenha estacas, terraplena. `tools/make_scripts.ps1` gera dele os dois scripts do carrinho |
 | Estado comum | `mod/src/state.h` | todas | o que as partes compartilham e quem faz o quê |
 

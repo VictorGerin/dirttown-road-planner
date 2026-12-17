@@ -37,23 +37,35 @@ Com `Alt` apertado, `F7` não fecha o painel: solte antes ou clique no X.
 
 ## 2 Ajustar
 
-- **Três modelos prontos:** Curta, Equilibrada e Menos terra.
-- **Largura** e **rampa máxima**.
+- **Resumo** logo abaixo do mapa: comprimento, corte e aterro.
+- **Para que serve a estrada:** Trilha, Comum ou Caminhão pesado. Muda largura, subida máxima e limite de corte juntos.
+- **Largura** e **subida máxima**, com a explicação de quantos metros ela sobe.
 - **Evitar cortes fundos** (vem ligado, 0,5 m): espalha a terra e desvia para não abrir vala. Só passa do limite onde a
-  rampa máxima obriga. O resultado mostra o corte mais fundo e o aterro mais alto.
+  subida máxima ou a altura de uma marca obriga. O resultado mostra o corte mais fundo e o aterro mais alto.
+- **Altura da estrada em cada marca:** de 5 m abaixo a 5 m acima do chão, para o início, o fim e cada ponto "Passar".
+  Zero segue o chão. Outro valor vira uma altura fixa: cavar ali não a muda. No mundo, uma cruz mostra a altura. Se a
+  subida máxima não deixar chegar lá, o resultado diz quanto faltou. Mover a marca volta a altura para o chão.
+- **O que importa mais:** Curta, Equilibrada ou Menos terra.
+- **Curvas:** Livres, Normais ou Suaves. **Rocha e lama:** Tanto faz, Evitar ou Fugir.
 - **Cortar primeiro, aterrar depois** (vem ligado): prefere a estrada em que a terra que sobra aparece antes do buraco,
   para o trator só empurrar para a frente. Pode cortar um pouco mais no começo ou desviar o caminho.
+- **Recalcular sozinho ao mudar** (vem ligado): com uma estrada pronta, cada mudança nesta etapa refaz o cálculo quando
+  você solta o mouse. A linha "Antes" mostra o resultado anterior, para comparar.
+- **Voltar ao padrão:** desfaz os ajustes; as marcas ficam.
 - **Terra no caminho:** o resultado diz se a terra de trás basta, ou quantos m³ faltam e perto de qual estaca.
 - **Comecar pelo outro lado:** aparece quando construir do fim para o início deixa faltar menos da metade. Troca as
   pontas e planeja de novo; **Desfazer** volta.
 - **Tentar outro caminho:** calcula de novo com outra semente.
-- **Avancado:** rampa ideal, pesos, resolução, distância entre estacas e semente.
+- **Avancado:** cálculo rápido ou detalhado, distância entre estacas, ajustes finos e semente.
 - Se você mudar algo depois do cálculo, o painel avisa que é preciso planejar de novo.
 
 ## 3 Construir
 
 - **Próxima estaca:** a mais perto que ainda falta, a distância até ela e quanto cortar ou aterrar.
 - **De onde vem a terra:** se é para cortar e empurrar para a frente, se o aterro usa o corte de trás ou se falta terra.
+- **Fincar as varas:** finca uma vara de marcação do próprio jogo em cada estaca, já na altura da estrada, numa cor
+  vazia. Escolha essa cor no jogo e use o "Hold grade" do buldôzer para seguir. **Tirar as varas** leva só as do mod.
+  Até 256 varas por cor: em estrada longa, aumente a distância entre estacas. As varas ficam salvas com o jogo.
 - **Prontas:** uma estaca fica pronta sozinha quando o chão chega a 10 cm da altura dela. A seta pula as prontas.
 - **Perfil:** o chão (marrom) e a estrada (vermelho), com a área entre eles pintada (vermelho = corte, azul = aterro).
   Passe o mouse para ver cada estaca.
@@ -81,18 +93,21 @@ quando não cabe. Em tela baixa, o conteúdo rola e as etapas ficam fixas no alt
   as mesmas estacas, o mesmo greide**. Os testes conferem isso (`semente 1234: rota identica`).
 - **Campo da semente** (etapa 2, "Avancado"): você digita o número que quiser.
 - **"Tentar outro caminho":** soma 1 à semente e calcula de novo.
-- **"Nova a cada calculo":** sorteia uma semente a cada vez. O número sorteado fica no campo da semente:
+- **"Sortear a cada calculo":** sorteia uma semente a cada vez. O número sorteado fica no campo da semente:
   anote-o para repetir aquele traçado.
 - **Trechos:** com pontos obrigatórios, o trecho *k* usa a semente + *k* × 1000003, o que também é determinístico.
 - **O terreno conta:** se ele mudou (alguém cavou), as alturas mudam e o resultado também pode mudar.
 
 ## Projeto
 
+Os ajustes da etapa 2 ficam guardados sozinhos para o próximo jogo, em `mods\road_planner\settings.txt`. O projeto guarda
+também as marcas.
+
 Fica no fim de todas as etapas, em "Projeto: salvar e carregar".
 
 - **"Salvar"** grava em `Dirt Town\mods\road_planner\projects\<nome>.txt`:
   - a semente e os pesos;
-  - o início e o fim;
+  - o início e o fim, com as alturas;
   - todas as sugestões.
 - **Projetos antigos** (antes da 0.5) abrem com "Cortar primeiro" desligado, para repetir o mesmo traçado.
 - **"Carregar"** restaura tudo isso. É só clicar em **Planejar a estrada** para refazer o mesmo traçado.
@@ -102,7 +117,7 @@ Fica no fim de todas as etapas, em "Projeto: salvar e carregar".
 version=1
 seed=1234
 balance=0.500000
-grade_ideal=0.060000
+grade_ideal=0.090000
 grade_max=0.120000
 ...
 a=80.0000,120.0000

@@ -68,6 +68,8 @@ typedef struct rp_params {
     /* --- vertical alignment --- */
     double station_spacing; /* metres between stakes                              */
     double grade_step;      /* metres, height resolution of the grade DP          */
+    int    fix_start, fix_end;  /* 1 = the road starts / ends at this height, 0 = at the ground's */
+    double h_start, h_end;
 
     uint64_t seed;        /* same seed -> same result; another seed -> an alternative */
 } rp_params;
@@ -114,6 +116,9 @@ typedef struct {
     double max_grade;     /* fraction, of the designed grade line */
     double missing;       /* m3: the most dirt missing at any point when working from the start (rp_route) */
     double missing_back;  /* the same when the road is built from the end to the start (its own best grade) */
+    double off_mark;      /* metres: the worst difference between the road and the height wanted at the start, a
+                             via or the end, where the max grade does not let it get there (rp_route) */
+    int    off_at;        /* the stake of off_mark */
     int    tries;         /* paths tried to bring `missing` down (1 = only the first) */
     double cost;
     int    samples;       /* heights asked in total */
@@ -160,14 +165,15 @@ int         rp_fit_grade(const double* terrain, int n, double max_rise, double s
 /* ================================================================== user guides
  * Suggestions from the player about where the road should go.
  *   RP_GUIDE_VIA     the road must pass through (x, z). The route is planned in segments
- *                    A -> via1 -> via2 -> ... -> B, in the order given. radius, strength unused.
+ *                    A -> via1 -> via2 -> ... -> B, in the order given, at the ground's height or, with fixed = 1, at `height`.
+ *                    radius, strength unused.
  *   RP_GUIDE_PREFER  "preferably through here": steps within `radius` get cheaper, by up to
  *                    `strength` (0..0.9) of their cost in the inner half, fading to 0 at the edge.
  *   RP_GUIDE_AVOID   "not through here": strength <= 0 forbids the circle; strength > 0 adds
  *                    strength * length (fading to 0 at the edge) to steps inside it.
  * Same guides + same params + same seed + same terrain -> the same road. */
 typedef enum { RP_GUIDE_VIA = 0, RP_GUIDE_PREFER = 1, RP_GUIDE_AVOID = 2 } rp_guide_kind;
-typedef struct { int kind; double x, z, radius, strength; } rp_guide;
+typedef struct { int kind; double x, z, radius, strength; int fixed; double height; } rp_guide;
 
 /* a single segment with PREFER / AVOID guides (VIA guides are ignored here) */
 rp_planner* rp_create_guided(const rp_params* p, rp_vec2 a, rp_vec2 b, const rp_guide* g, int ng);

@@ -4,7 +4,7 @@
 # automatic earthwork (build road), it needs "extended luau = true" in mod_configs\mod_loader.ini and a machine
 # that runs scripts/road_planner.luau (see docs/instalacao.md).
 name = "Road Planner"
-version = "0.5.1"
+version = "0.7.0"
 author = "VictorGerin"
 description = "Planeja estradas pelo terreno (A* ponderado, amostragem multi-resolucao) e marca as estacas."
 loader = "4.0"

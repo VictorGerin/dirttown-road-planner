@@ -41,7 +41,7 @@ cl /nologo /O2 /MT /W3 /D_CRT_SECURE_NO_WARNINGS /Icore\include /c core\src\rp.c
 cl /nologo /MP /O2 /MT /EHa /std:c++20 /DNDEBUG /W3 /D_CRT_SECURE_NO_WARNINGS /Icore\include /I"%DTML%\sdk" %CFG% mod\src\*.cpp build\mod\rp.obj build\imgui\*.obj /Fobuild\mod\ /LD /Fe:mod\road_planner\road_planner.dll /link user32.lib || exit /b 1
 rem the panel with no game: the same code, without DllMain and the game's memory
 if not exist build\panel mkdir build\panel
-cl /nologo /O2 /MT /EHa /std:c++20 /DNDEBUG /W3 /D_CRT_SECURE_NO_WARNINGS /Icore\include /I"%DTML%\sdk" %CFG% /MP tests\test_panel.cpp mod\src\panel.cpp mod\src\minimap.cpp mod\src\stakes.cpp mod\src\planning.cpp mod\src\projects.cpp mod\src\ground_feed.cpp build\mod\rp.obj build\imgui\*.obj /Fobuild\panel\ /Fe:build\panel_tests.exe /link user32.lib || exit /b 1
+cl /nologo /O2 /MT /EHa /std:c++20 /DNDEBUG /W3 /D_CRT_SECURE_NO_WARNINGS /Icore\include /I"%DTML%\sdk" %CFG% /MP tests\test_panel.cpp mod\src\panel.cpp mod\src\minimap.cpp mod\src\stakes.cpp mod\src\planting.cpp mod\src\planning.cpp mod\src\projects.cpp mod\src\ground_feed.cpp build\mod\rp.obj build\imgui\*.obj /Fobuild\panel\ /Fe:build\panel_tests.exe /link user32.lib || exit /b 1
 build\panel_tests.exe %PANEL_PICTURES% || exit /b 1
 echo.
 echo DLL pronta: mod\road_planner\road_planner.dll

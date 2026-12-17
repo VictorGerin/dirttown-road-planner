@@ -4,6 +4,7 @@
 //   projects.cpp   save / load
 //   ground_feed.cpp  heights read by the DLL itself
 //   stakes.cpp     the stakes, the road line and the arrow in the world; how much work is done
+//   planting.cpp   the game's own grade sticks at the stakes (sticks.cpp talks to the game)
 //   minimap.cpp    the mini map and the profile
 //   panel.cpp      the panel in three steps (ui.h: widgets that never leave it)
 //   keys.cpp       the keys and the tick
@@ -32,11 +33,13 @@ inline const MLApi* ml = nullptr;
 inline HMODULE g_self = nullptr;
 
 // ------------------------------------------------------------------ state (all under g_mx)
-struct Guide { int kind; double x, z, r, s; };   // rp_guide kinds: 0 via, 1 prefer, 2 avoid
+struct Level { bool fixed = false; double h = 0; };   // the road's height at a mark: the ground's, or this one (absolute)
+struct Guide { int kind; double x, z, r, s; Level lv; };   // rp_guide kinds: 0 via, 1 prefer, 2 avoid
 
 struct Marks {                          // everything the player marked: one step of "undo"
     bool has_a = false, has_b = false;
     rp_vec2 a{}, b{};
+    Level la, lb;
     std::vector<Guide> guides;
 };
 
@@ -48,6 +51,8 @@ struct Snapshot {                       // the last result, for the panel and Lu
     double missing = 0, missing_back = 0;   // m3 a bulldozer lacks on the way, from the start and from the end
     double deep_cut = 0, deep_fill = 0;     // metres, the deepest planned
     int cut_at = -1, fill_at = -1;          // and at which stake
+    double off_mark = 0;                    // metres the road misses a mark's height by, the max grade being in the way
+    int off_at = -1;
     int short_at = -1;                      // the stake where it lacks the most
     int total_samples = 0, reexpansions = 0;
     uint64_t seed = 0;
@@ -78,6 +83,9 @@ inline int g_rev = 0, g_plan_rev = 0;    // marks and weights: differ when the p
 inline uint64_t g_seed = 1;
 inline bool g_seed_random = false;
 inline Snapshot g_snap;
+struct Brief { bool has = false; double length = 0, cut = 0, fill = 0, max_grade = 0, deep_cut = 0; };
+inline Brief g_before;                  // the plan before this one: what did the last change do?
+inline bool g_auto = true;              // plan again by itself after a change in step 2
 inline Overview g_ov;
 // heights already read this session (0.5 m grid): a new map or route takes them from here, not from the game
 struct HCell { float h, soil; };
@@ -108,7 +116,7 @@ inline bool g_show_samples = false;
 // built by the tick, read by the frame, so drawing never waits for the planner
 struct WorldPlan {
     struct Post { double x, z, ground, grade, nx, nz; bool done; };   // nx, nz: across the road, unit
-    struct Flag { int kind; double x, z, ground, r; };       // -2 start, -1 end, else the guide's kind
+    struct Flag { int kind; double x, z, ground, r, grade; bool read; };   // kind: -2 start, -1 end, else the guide's
     std::vector<Post> posts;
     std::vector<Flag> flags;
     double half = 3;                    // half the road's width
@@ -120,6 +128,12 @@ inline std::shared_ptr<const WorldPlan> g_world;
 inline std::atomic<bool> g_show_world{true};
 inline std::atomic<ULONGLONG> g_world_drawn{0};   // when the camera was last found
 inline const double ON_GRADE = 0.10;              // metres: this close to the grade, a stake is done
+
+// the game's grade sticks: the panel asks, the tick does it
+inline std::atomic<bool> g_sticks_can{false};     // this build's sticks are known
+inline std::atomic<int> g_sticks_ask{0};          // 1 plant one at every stake, 2 take ours out
+inline char g_sticks_note[200] = "";              // under g_mx, as the next two: the road they were planted for
+inline double g_sticks_length = 0, g_sticks_cut = 0;
 
 // ------------------------------------------------------------------ the parts
 // planning.cpp (g_mx held)
@@ -138,6 +152,9 @@ void Worker();                                    // the thread; takes g_mx itse
 // projects.cpp (g_mx held)
 void SaveProject();
 void LoadProject();
+void DefaultSettings();                           // the weights and measures, not the marks
+void SaveSettings();                              // kept from one game to the next
+void LoadSettings();
 // ground_feed.cpp
 void ReadGround(uintptr_t site);
 // stakes.cpp
@@ -147,6 +164,8 @@ std::shared_ptr<const WorldPlan> World();
 int NextStake(const WorldPlan& w, double x, double z, double* dist);   // the nearest not done; -1 when none is left
 void BuildWorld(uintptr_t site);
 void DrawWorld(uintptr_t site);
+// planting.cpp
+void PlantTick(uintptr_t site);
 // minimap.cpp (g_mx held)
 void DrawMiniMap(float side, bool edit);
 void DrawProfile(ImVec2 size);

@@ -12,6 +12,7 @@ void OnTick(uintptr_t site) {
     g_site = site;
     ReadGround(site);
     BuildWorld(site);
+    PlantTick(site);
     if (ml->KeyPressed(MOD, "show stakes")) {
         g_show_world = !g_show_world;
         ml->Toast(g_show_world ? "Road planner: estacas visiveis" : "Road planner: estacas escondidas");

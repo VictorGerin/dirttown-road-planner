@@ -19,6 +19,7 @@ static void TakeSnapshot() {
     }
     g_snap.length = r->length; g_snap.cut = r->cut; g_snap.fill = r->fill; g_snap.max_grade = r->max_grade;
     g_snap.missing = r->missing; g_snap.missing_back = r->missing_back;
+    g_snap.off_mark = r->off_mark; g_snap.off_at = r->off_at;
     g_snap.short_at = -1;
     double worst = 0;
     g_snap.deep_cut = g_snap.deep_fill = 0; g_snap.cut_at = g_snap.fill_at = -1;
@@ -39,9 +40,12 @@ void StartPlan() {
     rp_params p = g_params;
     rp_params_balance(&p, g_balance);
     p.seed = g_seed;
+    p.fix_start = g_marks.la.fixed; p.h_start = g_marks.la.h;
+    p.fix_end = g_marks.lb.fixed; p.h_end = g_marks.lb.h;
     std::vector<rp_guide> gs;
-    for (const Guide& g : g_marks.guides) gs.push_back(rp_guide{ g.kind, g.x, g.z, g.r, g.s });
+    for (const Guide& g : g_marks.guides) gs.push_back(rp_guide{ g.kind, g.x, g.z, g.r, g.s, g.lv.fixed, g.lv.h });
     g_rt = rp_route_create(&p, g_marks.a, g_marks.b, gs.data(), (int)gs.size());
+    if (g_snap.done) g_before = { true, g_snap.length, g_snap.cut, g_snap.fill, g_snap.max_grade, g_snap.deep_cut };
     g_snap = Snapshot{};
     g_snap.seed = g_seed;
     g_plan_rev = g_rev;
@@ -74,8 +78,8 @@ bool Undo() {
     return true;
 }
 
-void SetStart(double x, double z) { PushUndo(); g_marks.a = { x, z }; g_marks.has_a = true; }
-void SetEnd(double x, double z) { PushUndo(); g_marks.b = { x, z }; g_marks.has_b = true; }
+void SetStart(double x, double z) { PushUndo(); g_marks.a = { x, z }; g_marks.la = {}; g_marks.has_a = true; }
+void SetEnd(double x, double z) { PushUndo(); g_marks.b = { x, z }; g_marks.lb = {}; g_marks.has_b = true; }
 
 const char* MarkNext(double x, double z) {
     if (g_marks.has_a && g_marks.has_b) {          // both are there: a new road starts here
@@ -119,14 +123,25 @@ void SwapEnds() {
     if (!g_marks.has_a || !g_marks.has_b) return;
     PushUndo();
     std::swap(g_marks.a, g_marks.b);
+    std::swap(g_marks.la, g_marks.lb);
     std::reverse(g_marks.guides.begin(), g_marks.guides.end());   // the points to pass through, in the new order
 }
 
 // worker: runs rp_route_step (A*, grade) and file work off the game's threads
+static bool SettingsChanged() {
+    static rp_params p = g_params; static float bal = g_balance; static bool again = g_auto;
+    if (!memcmp(&p, &g_params, sizeof p) && bal == g_balance && again == g_auto) return false;
+    p = g_params; bal = g_balance; again = g_auto;
+    return true;
+}
+
 void Worker() {
+    ULONGLONG save_at = 0;
     std::unique_lock<std::mutex> lk(g_mx);
     while (!g_quit) {
         g_cv.wait_for(lk, std::chrono::milliseconds(50));
+        if (SettingsChanged()) save_at = GetTickCount64() + 1500;      // once, after the slider stops
+        if (save_at && GetTickCount64() > save_at) { SaveSettings(); save_at = 0; }
         if (g_io == 1) { SaveProject(); g_io = 0; }
         if (g_io == 2) { LoadProject(); g_io = 0; }
         if (!g_rt || rp_route_status(g_rt) != RP_READY) continue;
