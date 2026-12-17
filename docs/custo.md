@@ -40,6 +40,8 @@ cada trecho começa e termina no terreno do ponto.
 | Peso da rampa | `w_grade` (4) |
 | Suavidade das curvas | `w_curve` (1,5) |
 | Evitar rocha / lama | `w_soil` (0,5) |
+| Evitar cortes fundos | `depth_max` (0,5 m; 0 = desligado) |
+| Cortar primeiro, aterrar depois | `w_haul` (1 ligado, 0 desligado) |
 | Largura da estrada | `road_width` (6 m): entra nos volumes |
 | Resolução final | `cell_fine` (4 m) |
 | Distância entre estacas | `station_spacing` (20 m) |
@@ -55,3 +57,37 @@ O A\* só estima a terra passo a passo. Depois que o eixo está pronto:
    minimiza Σ |greide − terreno| com |greide[i+1] − greide[i]| ≤ rampa_max × espaçamento, e as pontas presas no
    terreno. Uma janela deslizante de mínimo deixa o cálculo em O(estacas × alturas).
 4. Corte e aterro de cada estaca = |delta| × largura × metade dos vãos vizinhos.
+
+## Evitar cortes fundos
+
+Só com o volume, um corte de 3 m num lugar custa igual a 30 cm em dez lugares. Com `depth_max` = *m*, cada metro de
+estrada com profundidade *d* custa, no greide de toda a rota:
+
+```
+d + d²/(2m) + 10·(d − m) + 10·(d − m)²/m        (os dois últimos só acima de m)
+```
+
+Assim vale mais espalhar o corte e o aterro do que abrir uma vala, inclusive para juntar terra. É um limite macio: a
+rampa máxima e as pontas no terreno continuam valendo. Estaca mais de 10 cm além do limite também faz o A\* procurar
+outro caminho. A conta olha o chão nas estacas: num terreno inclinado de lado, a borda de cima da pista corta mais.
+
+## Cortar primeiro, aterrar depois
+
+O trator só empurra a terra que já alcança. Se o aterro vem antes do corte, a terra está do outro lado de um trecho
+ainda sem estrada. Por isso o greide também olha a **sobra**: corte menos aterro, somados do início até cada estaca.
+
+- **Sobra positiva:** há terra atrás para empurrar. Custa quase nada (1/2000 por metro).
+- **Sobra negativa:** falta terra. Cada m³ que falta por 20 m custa o mesmo que mover 1 m³ (1/20 por metro).
+- **Falta no fim:** a terra teria de vir de fora, e cada m³ custa mais 2.
+
+O total (terra movida + transporte) é convexo. A busca repete a programação dinâmica com o custo do transporte trocado
+pela sua inclinação e anda em direção a cada resposta enquanto melhora (gradiente condicional). Os pontos obrigatórios
+continuam na altura do terreno.
+
+Se ainda faltarem mais de 12 m³ (10 cm numa estaca, com os valores padrão), os aterros sem terra ficam mais caros e o A\*
+procura outro caminho, até 3 vezes no total. Fica o de menor custo, que pode ser o primeiro. O cálculo não promete falta zero: às vezes a
+rampa ao pé do primeiro morro já precisa de terra.
+
+O resultado traz a maior falta no sentido escolhido (`missing`) e a da mesma linha construída do fim para o início
+(`missing_back`). Os volumes não contam empolamento (a terra solta ocupa mais espaço que a firme) nem a terra que escapa
+pelos lados da lâmina.

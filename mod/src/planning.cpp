@@ -1,0 +1,143 @@
+// planning.cpp - the marks, the planner and the thread that runs its heavy steps.
+#include "state.h"
+#include <algorithm>
+
+static void TakeSnapshot() {
+    const rp_result* r = rp_route_result(g_rt);
+    g_snap.path.assign(r->path, r->path + (r->path ? r->path_count : 0));
+    g_snap.stakes.assign(r->stakes, r->stakes + (r->stakes ? r->stake_count : 0));
+    g_snap.samples.clear();
+    for (int sg = 0; sg < rp_route_segments(g_rt); sg++) {
+        const double* s;
+        int n = rp_samples(rp_route_segment(g_rt, sg), &s);
+        int stride = n > 4000 ? n / 4000 : 1;
+        for (int i = 0; i < n; i += stride) {
+            g_snap.samples.push_back((float)s[i * 4]);
+            g_snap.samples.push_back((float)s[i * 4 + 1]);
+            g_snap.samples.push_back((float)s[i * 4 + 3]);
+        }
+    }
+    g_snap.length = r->length; g_snap.cut = r->cut; g_snap.fill = r->fill; g_snap.max_grade = r->max_grade;
+    g_snap.missing = r->missing; g_snap.missing_back = r->missing_back;
+    g_snap.short_at = -1;
+    double worst = 0;
+    g_snap.deep_cut = g_snap.deep_fill = 0; g_snap.cut_at = g_snap.fill_at = -1;
+    for (int i = 0; i < (int)g_snap.stakes.size(); i++) {
+        double d = g_snap.stakes[i].delta;
+        if (-d > g_snap.deep_cut) { g_snap.deep_cut = -d; g_snap.cut_at = i; }
+        if (d > g_snap.deep_fill) { g_snap.deep_fill = d; g_snap.fill_at = i; }
+        if (g_snap.stakes[i].spare < worst) { worst = g_snap.stakes[i].spare; g_snap.short_at = i; }
+    }
+    g_snap.total_samples = r->samples; g_snap.reexpansions = r->reexpansions;
+    g_snap.done = rp_route_status(g_rt) == RP_DONE;
+}
+
+void StartPlan() {
+    if (!g_marks.has_a || !g_marks.has_b) { snprintf(g_status, sizeof g_status, "marque o inicio e o fim primeiro"); return; }
+    if (g_seed_random) g_seed = (GetTickCount64() * 2654435761ull) % 1000000ull + 1;
+    if (g_rt) rp_route_destroy(g_rt);
+    rp_params p = g_params;
+    rp_params_balance(&p, g_balance);
+    p.seed = g_seed;
+    std::vector<rp_guide> gs;
+    for (const Guide& g : g_marks.guides) gs.push_back(rp_guide{ g.kind, g.x, g.z, g.r, g.s });
+    g_rt = rp_route_create(&p, g_marks.a, g_marks.b, gs.data(), (int)gs.size());
+    g_snap = Snapshot{};
+    g_snap.seed = g_seed;
+    g_plan_rev = g_rev;
+    snprintf(g_status, sizeof g_status, "%s", g_rt ? rp_route_text(g_rt) : "sem memoria");
+    g_cv.notify_all();
+}
+
+void StartOverview(double cx, double cz, double size) {
+    g_ov.cx = cx; g_ov.cz = cz; g_ov.size = size;
+    g_ov.h.assign(Overview::N * Overview::N, 0.0f);
+    g_ov.have.assign(Overview::N * Overview::N, 0);
+    g_ov.pending = Overview::N * Overview::N;
+    g_ov.rr = 0;
+    g_ov.active = true;
+    g_ov.lo = 1e9f; g_ov.hi = -1e9f;
+}
+
+// ------------------------------------------------------------------ marks
+void PushUndo() {
+    g_undo.push_back(g_marks);
+    if (g_undo.size() > 50) g_undo.erase(g_undo.begin());
+    g_rev++;
+}
+
+bool Undo() {
+    if (g_undo.empty()) return false;
+    g_marks = g_undo.back();
+    g_undo.pop_back();
+    g_rev++;
+    return true;
+}
+
+void SetStart(double x, double z) { PushUndo(); g_marks.a = { x, z }; g_marks.has_a = true; }
+void SetEnd(double x, double z) { PushUndo(); g_marks.b = { x, z }; g_marks.has_b = true; }
+
+const char* MarkNext(double x, double z) {
+    if (g_marks.has_a && g_marks.has_b) {          // both are there: a new road starts here
+        SetStart(x, z);
+        g_marks.has_b = false;
+        return "novo inicio marcado: agora marque o fim";
+    }
+    if (g_marks.has_a) { SetEnd(x, z); return "fim marcado: agora planeje"; }
+    SetStart(x, z);
+    return g_marks.has_b ? "inicio marcado: agora planeje" : "inicio marcado: agora va ate o fim e marque";
+}
+
+void AddGuide(int kind, double x, double z) {
+    PushUndo();
+    Guide g{ kind, x, z, kind == 0 ? 0.0 : (double)g_new_r, 0.0 };
+    if (kind == RP_GUIDE_PREFER) g.s = g_new_s;
+    if (kind == RP_GUIDE_AVOID) g.s = g_new_forbid ? 0.0 : g_new_s * 5.0;
+    g_marks.guides.push_back(g);
+}
+
+bool EraseNearest(double x, double z, double maxd) {
+    const auto& gs = g_marks.guides;
+    int best = -1; double bd = maxd;
+    for (size_t i = 0; i < gs.size(); i++) {
+        double d = hypot(gs[i].x - x, gs[i].z - z);
+        if (d < bd) { bd = d; best = (int)i; }
+    }
+    if (best < 0) return false;
+    PushUndo();
+    g_marks.guides.erase(g_marks.guides.begin() + best);
+    return true;
+}
+
+void ClearGuides() {
+    if (g_marks.guides.empty()) return;
+    PushUndo();
+    g_marks.guides.clear();
+}
+
+void SwapEnds() {
+    if (!g_marks.has_a || !g_marks.has_b) return;
+    PushUndo();
+    std::swap(g_marks.a, g_marks.b);
+    std::reverse(g_marks.guides.begin(), g_marks.guides.end());   // the points to pass through, in the new order
+}
+
+// worker: runs rp_route_step (A*, grade) and file work off the game's threads
+void Worker() {
+    std::unique_lock<std::mutex> lk(g_mx);
+    while (!g_quit) {
+        g_cv.wait_for(lk, std::chrono::milliseconds(50));
+        if (g_io == 1) { SaveProject(); g_io = 0; }
+        if (g_io == 2) { LoadProject(); g_io = 0; }
+        if (!g_rt || rp_route_status(g_rt) != RP_READY) continue;
+        rp_route_step(g_rt);             // holds the lock: Luau calls use try_lock and skip a tick
+        TakeSnapshot();
+        snprintf(g_status, sizeof g_status, "%s", rp_route_text(g_rt));
+        g_progress = (float)rp_route_progress(g_rt);
+        if (rp_route_status(g_rt) == RP_DONE) {
+            ml->Toast("Road planner: tracado pronto, siga a seta");
+            if (!g_open) g_step = S_BUILD;   // planned on foot: the panel opens where the work is
+        }
+        if (rp_route_status(g_rt) == RP_FAILED) ml->Toast("Road planner: falhou (veja o painel)");
+    }
+}

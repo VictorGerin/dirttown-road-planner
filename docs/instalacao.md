@@ -1,6 +1,6 @@
 # Instalação no jogo
 
-> As estacas desenhadas pela DLL ainda não foram testadas dentro do jogo.
+> As estacas desenhadas pela DLL e o painel em três etapas ainda não foram testados dentro do jogo.
 
 1. **Mod Loader:** instale o [Dirt Town Mod Loader](https://www.nexusmods.com/dirttown/mods/87) 4.x.
 2. **Luau estendido:** em `Dirt Town\mod_configs\mod_loader.ini`, coloque `extended luau = true` e reinicie o jogo.
@@ -29,11 +29,11 @@
 
 ## Uso
 
-1. Ande até o começo da estrada e aperte `Ctrl+J`; vá até o fim e aperte `Ctrl+K`.
-2. `F7` abre o painel: ajuste os pesos e clique **Planejar**, ou use `Ctrl+L`.
+1. Ande até o começo da estrada e aperte `Ctrl+J`; vá até o fim e aperte `Ctrl+J` de novo.
+2. Aperte `Ctrl+L` para planejar. Ou abra o painel (`F7`) e siga as etapas 1, 2 e 3, segurando `Alt` para usar o mouse.
 3. O mod lê o terreno sozinho, a pé mesmo. A barra de progresso anda conforme as alturas chegam.
-4. Pronto: o painel mostra a planta e o perfil, e as estacas aparecem no mundo com o corte ou aterro de cada uma.
+4. Pronto: a etapa 3 mostra a próxima estaca e quantas já estão prontas, e as estacas aparecem no mundo com o corte ou aterro de cada uma.
    Siga a seta amarela no alto da tela. `Ctrl+H` esconde e mostra as estacas.
-5. **Outra alternativa** recalcula com outra semente.
+5. **Tentar outro caminho** (etapa 2) recalcula com outra semente.
 6. `Ctrl+U` (só no host, com o carrinho no site) terraplena o leito estaca por estaca com `terrain.flatten`. **Faça backup do save antes:**
    mudanças no terreno ficam gravadas.

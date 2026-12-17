@@ -103,6 +103,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(k, "--coarse")) p.cell_coarse = atof(v);
         else if (!strcmp(k, "--fine")) p.cell_fine = atof(v);
         else if (!strcmp(k, "--jitter")) p.jitter = atof(v);
+        else if (!strcmp(k, "--haul")) p.w_haul = atof(v);
+        else if (!strcmp(k, "--depth")) p.depth_max = atof(v);
         else if (!strcmp(k, "--width")) p.road_width = atof(v);
         else if (!strcmp(k, "--budget")) budget = atoi(v);
         else if (!strcmp(k, "--terrain")) tseed = (uint32_t)atoi(v);
@@ -127,7 +129,7 @@ int main(int argc, char** argv) {
     image base = img_new(MAP, MAP);
     draw_base(&base, &T);
 
-    printf("seed  | comprimento | corte m3 | aterro m3 | rampa max | amostras | ticks | custo\n");
+    printf("seed  | comprimento | corte m3 | aterro m3 | rampa max | amostras | ticks | custo | falta terra | do fim p/ o inicio | tentativas\n");
     printf("------+-------------+----------+-----------+-----------+----------+-------+---------\n");
     uint64_t seed0 = p.seed;
     for (int alt = 0; alt < alts; alt++) {
@@ -149,8 +151,8 @@ int main(int argc, char** argv) {
             continue;
         }
         const rp_result* r = rp_route_result(pl);
-        printf("%5llu | %9.0f m | %8.0f | %9.0f | %8.1f %% | %8d | %5d | %.0f\n", (unsigned long long)p.seed, r->length,
-               r->cut, r->fill, r->max_grade * 100, r->samples, ticks, r->cost);
+        printf("%5llu | %9.0f m | %8.0f | %9.0f | %8.1f %% | %8d | %5d | %5.0f | %8.0f m3 | %15.0f m3 | %d\n", (unsigned long long)p.seed, r->length,
+               r->cut, r->fill, r->max_grade * 100, r->samples, ticks, r->cost, r->missing, r->missing_back, r->tries);
 
         char path[512];
         /* plan */
@@ -208,10 +210,10 @@ int main(int argc, char** argv) {
         snprintf(path, sizeof path, "%s/stakes_%llu.csv", out, (unsigned long long)p.seed);
         FILE* f = fopen(path, "w");
         if (f) {
-            fprintf(f, "estaca,station_m,x,z,terreno,greide,delta\n");
+            fprintf(f, "estaca,station_m,x,z,terreno,greide,delta,sobra_m3\n");
             for (int i = 0; i < r->stake_count; i++) {
                 const rp_stake* k = &r->stakes[i];
-                fprintf(f, "E%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f\n", i, k->station, k->x, k->z, k->terrain, k->grade, k->delta);
+                fprintf(f, "E%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.0f\n", i, k->station, k->x, k->z, k->terrain, k->grade, k->delta, k->spare);
             }
             fclose(f);
         }

@@ -41,9 +41,15 @@ typedef struct rp_params {
     double w_curve;       /* change of direction between steps                    */
     double w_soil;        /* soil factor supplied with each height (rock, mud)    */
 
+    double w_haul;        /* dirt is pushed forward, from the start to the end: how much it matters that
+                             what was cut so far covers what was filled so far (0 = ignore, 1 = default).
+                             Used by rp_route only, see docs/custo.md                */
+
     /* --- road geometry --- */
     double grade_ideal;   /* fraction, 0.06 = 6 %: no grade penalty below it      */
     double grade_max;     /* fraction: above it the step needs earthwork          */
+    double depth_max;     /* metres of cut or fill at a stake: deeper is avoided, not forbidden; 0 = only the
+                             volume counts. Used by rp_route only                  */
     double road_width;    /* metres                                               */
 
     /* --- multi-resolution sampling --- */
@@ -81,6 +87,7 @@ typedef struct {
     double terrain;       /* ground height                                         */
     double grade;         /* designed road height                                  */
     double delta;         /* grade - terrain: > 0 fill, < 0 cut                    */
+    double spare;         /* m3 cut minus m3 filled from the start up to here: < 0 = dirt is missing */
 } rp_stake;
 
 typedef struct {
@@ -105,6 +112,9 @@ typedef struct {
     double cut;           /* m3 (approx: delta * width * spacing) */
     double fill;          /* m3 */
     double max_grade;     /* fraction, of the designed grade line */
+    double missing;       /* m3: the most dirt missing at any point when working from the start (rp_route) */
+    double missing_back;  /* the same when the road is built from the end to the start (its own best grade) */
+    int    tries;         /* paths tried to bring `missing` down (1 = only the first) */
     double cost;
     int    samples;       /* heights asked in total */
     int    reexpansions;  /* times a level was redone with a wider corridor */

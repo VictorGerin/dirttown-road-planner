@@ -1,0 +1,157 @@
+// state.h - what the parts of the mod share: the marks, the plan, the mini map's heights, the stakes to draw.
+//
+//   planning.cpp   marks (with undo), the planner, the worker thread
+//   projects.cpp   save / load
+//   ground_feed.cpp  heights read by the DLL itself
+//   stakes.cpp     the stakes, the road line and the arrow in the world; how much work is done
+//   minimap.cpp    the mini map and the profile
+//   panel.cpp      the panel in three steps (ui.h: widgets that never leave it)
+//   keys.cpp       the keys and the tick
+//   luau_api.cpp   the functions of the survey cart's script
+//   road_planner.cpp  DllMain
+#pragma once
+#include "paper.h"   // modloader.h + Dear ImGui (the game's 1.92.9 docking build)
+
+extern "C" {
+#include "rp.h"
+}
+
+#include <atomic>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+inline const char* const MOD = "road_planner";
+inline const MLApi* ml = nullptr;
+inline HMODULE g_self = nullptr;
+
+// ------------------------------------------------------------------ state (all under g_mx)
+struct Guide { int kind; double x, z, r, s; };   // rp_guide kinds: 0 via, 1 prefer, 2 avoid
+
+struct Marks {                          // everything the player marked: one step of "undo"
+    bool has_a = false, has_b = false;
+    rp_vec2 a{}, b{};
+    std::vector<Guide> guides;
+};
+
+struct Snapshot {                       // the last result, for the panel and Luau
+    std::vector<rp_vec2> path;
+    std::vector<rp_stake> stakes;
+    std::vector<float> samples;         // x, z, level (thinned)
+    double length = 0, cut = 0, fill = 0, max_grade = 0;
+    double missing = 0, missing_back = 0;   // m3 a bulldozer lacks on the way, from the start and from the end
+    double deep_cut = 0, deep_fill = 0;     // metres, the deepest planned
+    int cut_at = -1, fill_at = -1;          // and at which stake
+    int short_at = -1;                      // the stake where it lacks the most
+    int total_samples = 0, reexpansions = 0;
+    uint64_t seed = 0;
+    bool done = false;
+};
+
+struct Overview {                       // coarse height grid for the mini map
+    static const int N = 256;
+    double cx = 0, cz = 0, size = 1024;  // centre and side, metres
+    std::vector<float> h;               // N*N
+    std::vector<unsigned char> have;    // 1 read, 2 off the map
+    int pending = 0, rr = 0;
+    bool active = false;
+    float lo = 0, hi = 1;
+    double cell() const { return size / N; }
+    double x_of(int i) const { return cx - size * 0.5 + (i + 0.5) * cell(); }
+    double z_of(int j) const { return cz - size * 0.5 + (j + 0.5) * cell(); }
+};
+
+inline std::mutex g_mx;
+inline std::condition_variable g_cv;
+inline rp_route* g_rt = nullptr;
+inline rp_params g_params;
+inline float g_balance = 0.5f;
+inline Marks g_marks;
+inline std::vector<Marks> g_undo;
+inline int g_rev = 0, g_plan_rev = 0;    // marks and weights: differ when the plan shown is older than them
+inline uint64_t g_seed = 1;
+inline bool g_seed_random = false;
+inline Snapshot g_snap;
+inline Overview g_ov;
+// heights already read this session (0.5 m grid): a new map or route takes them from here, not from the game
+struct HCell { float h, soil; };
+inline std::unordered_map<uint64_t, HCell> g_hcache;
+inline uint64_t HKey(double x, double z) {
+    return ((uint64_t)(uint32_t)(int32_t)floor(x * 2.0) << 32) | (uint32_t)(int32_t)floor(z * 2.0);
+}
+inline char g_status[200] = "marque o inicio e o fim (no mapa ou a pe)";
+inline float g_progress = 0;
+inline std::atomic<bool> g_quit{false};
+inline std::atomic<bool> g_open{false};
+inline std::atomic<uintptr_t> g_site{0};
+inline char g_project[48] = "projeto";
+inline int g_io = 0;                    // 1 save, 2 load: done by the worker
+
+// ------------------------------------------------------------------ the panel
+enum Step { S_MARK, S_ADJUST, S_BUILD };
+enum Tool { T_START, T_END, T_VIA, T_PREFER, T_AVOID, T_ERASE };
+inline int g_step = S_MARK;
+inline int g_tool = T_START;
+inline float g_new_r = 40, g_new_s = 0.6f;         // radius and strength of a new prefer / avoid circle
+inline bool g_new_forbid = true;
+inline float g_zoom = 1, g_panx = 0, g_panz = 0;   // view of the mini map
+inline float g_area = 1024;
+inline bool g_show_samples = false;
+
+// ------------------------------------------------------------------ the world
+// built by the tick, read by the frame, so drawing never waits for the planner
+struct WorldPlan {
+    struct Post { double x, z, ground, grade, nx, nz; bool done; };   // nx, nz: across the road, unit
+    struct Flag { int kind; double x, z, ground, r; };       // -2 start, -1 end, else the guide's kind
+    std::vector<Post> posts;
+    std::vector<Flag> flags;
+    double half = 3;                    // half the road's width
+    int done = 0;                       // posts at the grade's height
+    bool live = false;                  // the ground was read now: only then is "done" known
+};
+inline std::mutex g_world_mx;
+inline std::shared_ptr<const WorldPlan> g_world;
+inline std::atomic<bool> g_show_world{true};
+inline std::atomic<ULONGLONG> g_world_drawn{0};   // when the camera was last found
+inline const double ON_GRADE = 0.10;              // metres: this close to the grade, a stake is done
+
+// ------------------------------------------------------------------ the parts
+// planning.cpp (g_mx held)
+void StartPlan();
+void StartOverview(double cx, double cz, double size);
+void PushUndo();                                  // before every change of the marks
+bool Undo();
+const char* MarkNext(double x, double z);         // the start, then the end; returns what it did
+void SetStart(double x, double z);
+void SetEnd(double x, double z);
+void AddGuide(int kind, double x, double z);
+bool EraseNearest(double x, double z, double maxd);
+void ClearGuides();
+void SwapEnds();                                  // the same road built from its other end
+void Worker();                                    // the thread; takes g_mx itself
+// projects.cpp (g_mx held)
+void SaveProject();
+void LoadProject();
+// ground_feed.cpp
+void ReadGround(uintptr_t site);
+// stakes.cpp
+ImU32 DeltaColour(double d);
+void DeltaText(double d, char* t, size_t n);
+std::shared_ptr<const WorldPlan> World();
+int NextStake(const WorldPlan& w, double x, double z, double* dist);   // the nearest not done; -1 when none is left
+void BuildWorld(uintptr_t site);
+void DrawWorld(uintptr_t site);
+// minimap.cpp (g_mx held)
+void DrawMiniMap(float side, bool edit);
+void DrawProfile(ImVec2 size);
+// panel.cpp, keys.cpp, luau_api.cpp
+void OnFrame(uintptr_t site);
+void OnTick(uintptr_t site);
+bool AltHeld();                                   // Alt is down and the game is in front: the mouse is the panel's
+void AddLuauFunctions();

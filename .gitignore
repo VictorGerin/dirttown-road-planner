@@ -10,3 +10,5 @@ third_party/DirtTownModLoader/
 tools/luau/
 third_party/luau/
 mod/survey_tripod/*.mesh
+mod/survey_tripod/rp_step.luau
+mod/survey_tripod/rp_render.luau

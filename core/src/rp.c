@@ -161,8 +161,10 @@ void rp_params_default(rp_params* p) {
     p->w_grade = 4.0;
     p->w_curve = 1.5;
     p->w_soil = 0.5;
+    p->w_haul = 1.0;
     p->grade_ideal = 0.06;
     p->grade_max = 0.12;
+    p->depth_max = 0.5;
     p->road_width = 6.0;
     p->cell_coarse = 32.0;
     p->cell_fine = 4.0;
@@ -538,7 +540,19 @@ static void accept_path(rp_planner* pl) {
 }
 
 /* ------------------------------------------------------------------ vertical alignment (DP) */
-int rp_fit_grade(const double* t, int n, double max_rise, double step, double* grade) {
+/* minimises sum w[i] * |grade - t| + lin[i] * grade; pin[i]: held at the terrain where the rise allows.
+ * w, lin, pin may be NULL (1, 0, none). */
+/* what a metre of road costs for a cut or fill d metres deep: the volume, then dearer the deeper it is, and much
+ * dearer past the limit, so that many shallow cuts win over one trench. Convex, as fit_haul needs. */
+static double depth_cost(double d, double limit) {
+    d = fabs(d);
+    if (limit <= 0) return d;
+    double over = d > limit ? d - limit : 0;
+    return d + d * d / (2 * limit) + 10 * over + 10 * over * over / limit;
+}
+
+static int fit_grade(const double* t, int n, double max_rise, double step, double limit, const double* w,
+                     const double* lin, const unsigned char* pin, double* grade) {
     if (n <= 0) return 0;
     if (n == 1) { grade[0] = t[0]; return 1; }
     double lo = t[0], hi = t[0];
@@ -572,7 +586,7 @@ int rp_fit_grade(const double* t, int n, double max_rise, double step, double* g
             while (dq[head] < b - k) head++;
             int m = dq[head];
             double val = lo + b * step;
-            cur[b] = prev[m] == DBL_MAX ? DBL_MAX : prev[m] + fabs(val - t[i]);
+            cur[b] = prev[m] == DBL_MAX ? DBL_MAX : prev[m] + (pin && pin[i] ? 1e6 : w ? w[i] : 1.0) * depth_cost(val - t[i], limit) + (lin ? lin[i] * (val - lo) : 0.0);
             arg[(size_t)i * B + b] = m;
         }
         double* sw = prev; prev = cur; cur = sw;
@@ -589,6 +603,77 @@ int rp_fit_grade(const double* t, int n, double max_rise, double step, double* g
         if (i) be = arg[(size_t)i * B + be];
     }
     free(prev); free(cur); free(arg); free(dq);
+    return 1;
+}
+
+int rp_fit_grade(const double* t, int n, double max_rise, double step, double* grade) {
+    return fit_grade(t, n, max_rise, step, 0, NULL, NULL, NULL, grade);
+}
+
+/* ------------------------------------------------------------------ dirt from the start to the end
+ * A bulldozer pushes what it cuts forward. spare(i) = cut - fill from the start up to stake i, per metre of
+ * road width. Where it is negative the dirt to fill with is still ahead, behind ground not yet passable. */
+#define HAUL_BACK    (1.0 / 20.0)      /* 1 m3 missing along 20 m costs as much as 1 m3 of earthwork */
+#define HAUL_FORWARD (1.0 / 2000.0)    /* pushing forward is almost free; nearer is still better */
+#define HAUL_IMPORT  2.0               /* still missing at the end: it comes from outside the road */
+
+/* earthwork + haul of a grade line; slope (may be NULL): derivative of the haul part by each grade height */
+static double haul_cost(const double* t, const double* g, const double* w, const double* gap, int n, double w_haul,
+                        double limit, double* slope) {
+    double cost = 0, spare = 0;
+    for (int i = 0; i < n; i++) {
+        spare += w[i] * (t[i] - g[i]);
+        double back = w_haul * (HAUL_BACK * gap[i] + (i == n - 1 ? HAUL_IMPORT : 0)), fwd = w_haul * HAUL_FORWARD * gap[i];
+        double soft = 0.05 * (w[i] > 1 ? w[i] : 1);       /* rounds the corner at 0, for the search below */
+        double miss = -spare, d;
+        if (miss <= 0) { cost += fwd * spare; d = fwd; }
+        else if (miss < soft) { cost += back * miss * miss / (2 * soft); d = -back * miss / soft; }
+        else { cost += back * (miss - 0.5 * soft); d = -back; }
+        cost += w[i] * depth_cost(t[i] - g[i], limit);
+        if (slope) slope[i] = d;
+    }
+    if (slope) {                                          /* a height moves the spare dirt of every later stake */
+        double sum = 0;
+        for (int i = n - 1; i >= 0; i--) { sum += slope[i]; slope[i] = -w[i] * sum; }
+    }
+    return cost;
+}
+
+/* g comes in as the least-earthwork line and leaves as the line of least earthwork + haul. The cost is convex and
+ * a blend of two lines within the max grade is within it too, so each round solves the DP with the haul cost
+ * replaced by its slope and moves towards that line as far as it helps (conditional gradient). */
+static int fit_haul(const double* t, const double* w, const double* gap, const unsigned char* pin, int n, double rise,
+                    double step, double w_haul, double limit, double* g, double* out_cost) {
+    double* buf = (double*)malloc(sizeof(double) * (size_t)n * 3);
+    if (!buf) return 0;
+    double *slope = buf, *d = buf + n, *m = buf + 2 * n;
+    double lo = t[0], hi = t[0];
+    for (int i = 1; i < n; i++) { lo = fmin(lo, t[i]); hi = fmax(hi, t[i]); }
+    step = fmax(step, (hi - lo) / 800);
+    double work = n * ((hi - lo) / step + 1);
+    int rounds = (int)fmin(200, fmax(20, 3e7 / work)), still = 0;
+    double best = haul_cost(t, g, w, gap, n, w_haul, limit, slope);
+    for (int r = 0; r < rounds && still < 4; r++) {
+        if (!fit_grade(t, n, rise, step, limit, w, slope, pin, d)) { free(buf); return 0; }
+        double a = 0, b = 1;
+        for (int k = 0; k < 24; k++) {                    /* how far: ternary search on a convex function */
+            double x = a + (b - a) / 3, y = b - (b - a) / 3, cx, cy;
+            for (int i = 0; i < n; i++) m[i] = g[i] + x * (d[i] - g[i]);
+            cx = haul_cost(t, m, w, gap, n, w_haul, limit, NULL);
+            for (int i = 0; i < n; i++) m[i] = g[i] + y * (d[i] - g[i]);
+            cy = haul_cost(t, m, w, gap, n, w_haul, limit, NULL);
+            if (cx <= cy) b = y; else a = x;
+        }
+        double x = 0.5 * (a + b);
+        for (int i = 0; i < n; i++) m[i] = g[i] + x * (d[i] - g[i]);
+        double c = haul_cost(t, m, w, gap, n, w_haul, limit, NULL);
+        still = best - c < 1e-4 * best ? still + 1 : 0;
+        if (c >= best) break;
+        memcpy(g, m, sizeof(double) * (size_t)n);
+        best = haul_cost(t, g, w, gap, n, w_haul, limit, slope);
+    }
+    *out_cost = best;
+    free(buf);
     return 1;
 }
 
@@ -678,6 +763,7 @@ static void finish(rp_planner* pl) {
         double after = i + 1 < n ? pl->st_ch[i + 1] - pl->st_ch[i] : 0;
         double vol = fabs(s->delta) * pl->p.road_width * 0.5 * (before + after);
         if (s->delta > 0) r->fill += vol; else r->cut += vol;
+        s->spare = r->cut - r->fill;
         if (i > 0 && before > 1e-6) {
             double g = fabs(gl[i] - gl[i - 1]) / before;
             if (g > r->max_grade) r->max_grade = g;
@@ -860,11 +946,17 @@ int rp_samples(const rp_planner* pl, const double** xyzh) {
 /* ================================================================== route */
 #define RP_SEG_SHIFT 22                 /* request id = segment << 22 | local id (4M samples a segment) */
 
+#define MAX_TRIES 3
+#define MAX_SPOTS 12                    /* spots without dirt marked after each try */
+
 struct rp_route {
     rp_params p;
     rp_vec2* pts; int npts;            /* A, vias..., B */
     rp_guide* guides; int ng;
     rp_planner** seg; int nseg, cur;
+    /* other paths, when dirt is missing on the way: the spots without dirt get dearer and the search runs again */
+    int tries; int nuser;              /* guides[nuser..ng) are those spots */
+    rp_result best; double best_score;
     rp_status st;
     rp_result res;
     char text[200];
@@ -874,7 +966,8 @@ static void route_text(rp_route* r) {
     if (r->st == RP_DONE)
         snprintf(r->text, sizeof r->text, "pronto: %.0f m, corte %.0f m3, aterro %.0f m3", r->res.length, r->res.cut, r->res.fill);
     else if (r->cur < r->nseg && r->seg[r->cur]) {
-        if (r->nseg > 1) snprintf(r->text, sizeof r->text, "trecho %d/%d: %s", r->cur + 1, r->nseg, rp_status_text(r->seg[r->cur]));
+        if (r->tries > 1) snprintf(r->text, sizeof r->text, "buscando caminho melhor (%d de %d): %s", r->tries, MAX_TRIES, rp_status_text(r->seg[r->cur]));
+        else if (r->nseg > 1) snprintf(r->text, sizeof r->text, "trecho %d/%d: %s", r->cur + 1, r->nseg, rp_status_text(r->seg[r->cur]));
         else snprintf(r->text, sizeof r->text, "%s", rp_status_text(r->seg[r->cur]));
     }
 }
@@ -896,11 +989,12 @@ rp_route* rp_route_create(const rp_params* p, rp_vec2 a, rp_vec2 b, const rp_gui
     int nvia = 0;
     for (int i = 0; i < ng; i++) nvia += g[i].kind == RP_GUIDE_VIA;
     r->pts = (rp_vec2*)malloc(sizeof(rp_vec2) * (size_t)(nvia + 2));
-    r->guides = ng ? (rp_guide*)malloc(sizeof(rp_guide) * (size_t)ng) : NULL;
+    r->guides = (rp_guide*)malloc(sizeof(rp_guide) * (size_t)(ng + MAX_TRIES * MAX_SPOTS));
     r->seg = (rp_planner**)calloc((size_t)(nvia + 1), sizeof(rp_planner*));
-    if (!r->pts || (ng && !r->guides) || !r->seg) { rp_route_destroy(r); return NULL; }
+    if (!r->pts || !r->guides || !r->seg) { rp_route_destroy(r); return NULL; }
     if (ng) memcpy(r->guides, g, sizeof(rp_guide) * (size_t)ng);
-    r->ng = ng;
+    r->ng = r->nuser = ng;
+    r->tries = 1;
     r->pts[r->npts++] = a;
     for (int i = 0; i < ng; i++) if (g[i].kind == RP_GUIDE_VIA) { rp_vec2 v = { g[i].x, g[i].z }; r->pts[r->npts++] = v; }
     r->pts[r->npts++] = b;
@@ -914,6 +1008,7 @@ void rp_route_destroy(rp_route* r) {
     if (r->seg) for (int i = 0; i < r->nseg; i++) rp_destroy(r->seg[i]);
     free(r->seg); free(r->pts); free(r->guides);
     free(r->res.path); free(r->res.stakes);
+    free(r->best.path); free(r->best.stakes);
     free(r);
 }
 
@@ -929,7 +1024,9 @@ const rp_planner* rp_route_segment(const rp_route* r, int i) { return i >= 0 && 
 double rp_route_progress(const rp_route* r) {
     if (r->st == RP_DONE) return 1.0;
     double inner = r->cur < r->nseg && r->seg[r->cur] ? rp_progress(r->seg[r->cur]) : 0;
-    return (r->cur + inner) / r->nseg;
+    double x = (r->cur + inner) / r->nseg;
+    if (r->p.w_haul <= 0 && r->p.depth_max <= 0) return x;
+    return r->tries == 1 ? 0.6 * x : 0.6 + 0.4 * (r->tries - 2 + x) / (MAX_TRIES - 1);
 }
 
 int rp_route_requests(rp_route* r, rp_request* out, int max) {
@@ -974,18 +1071,135 @@ static void route_join(rp_route* r) {
     }
 }
 
+/* what the marked spots added to the cost of the accepted paths: left out when two tries are compared */
+static double spots_cost(const rp_route* r) {
+    double c = 0;
+    for (int s = 0; s < r->nseg; s++) {
+        const rp_planner* pl = r->seg[s];
+        for (int i = 0; i + 1 < pl->ncpath; i++) {
+            rp_vec2 a = pl->cpath[i], b = pl->cpath[i + 1];
+            double len = hypot(b.x - a.x, b.z - a.z);
+            for (int k = r->nuser; k < r->ng; k++) {
+                const rp_guide* g = &r->guides[k];
+                double d = hypot(0.5 * (a.x + b.x) - g->x, 0.5 * (a.z + b.z) - g->z);
+                if (d < g->radius) c += g->strength * len * (1.0 - d / g->radius);
+            }
+        }
+    }
+    return c;
+}
+
+/* the grade of the whole road (the dirt goes on past a via) and its totals; score: lower is better */
+static int route_haul(rp_route* r, int reverse, double* score) {
+    rp_result* o = &r->res;
+    int n = o->stake_count;
+    double* buf = (double*)malloc(sizeof(double) * (size_t)n * 4);
+    unsigned char* pin = (unsigned char*)calloc((size_t)n, 1);
+    if (!buf || !pin || n < 2) { free(buf); free(pin); return n < 2; }
+    double *t = buf, *g = buf + n, *w = buf + 2 * n, *gap = buf + 3 * n, cost = 0;
+    const rp_stake* s = o->stakes;
+    for (int i = 0; i < n; i++) {
+        int k = reverse ? n - 1 - i : i;
+        t[i] = s[k].terrain; g[i] = s[k].grade;
+        double before = k > 0 ? s[k].station - s[k - 1].station : 0, after = k + 1 < n ? s[k + 1].station - s[k].station : 0;
+        w[i] = 0.5 * (before + after);                    /* each stake stands for half the gap on each side */
+        gap[i] = reverse ? before : after;                /* the dirt missing here is missing until the next stake */
+        for (int p = 1; p + 1 < r->npts; p++) if (hypot(s[k].x - r->pts[p].x, s[k].z - r->pts[p].z) < 1e-6) pin[i] = 1;
+    }
+    double haul = r->p.w_haul;
+    int ok = (haul <= 0 && r->p.depth_max <= 0) || fit_haul(t, w, gap, pin, n, r->p.grade_max * r->p.station_spacing, r->p.grade_step, haul, r->p.depth_max, g, &cost);
+    double spare = 0, missing = 0;
+    for (int i = 0; i < n; i++) { spare += w[i] * (t[i] - g[i]) * r->p.road_width; missing = fmax(missing, -spare); }
+    if (reverse) o->missing_back = missing;
+    else if (ok) {
+        o->missing = missing;
+        o->cut = o->fill = o->max_grade = 0;
+        spare = 0;
+        for (int i = 0; i < n; i++) {
+            rp_stake* q = &o->stakes[i];
+            double vol = w[i] * (t[i] - g[i]) * r->p.road_width;
+            q->grade = g[i]; q->delta = g[i] - t[i];
+            q->spare = spare += vol;
+            if (vol > 0) o->cut += vol; else o->fill -= vol;
+            if (i && gap[i - 1] > 1e-6) o->max_grade = fmax(o->max_grade, fabs(g[i] - g[i - 1]) / gap[i - 1]);
+        }
+        o->cost -= spots_cost(r);
+        *score = o->cost + r->p.w_earth * cost;
+    }
+    free(buf); free(pin);
+    return ok;
+}
+
+/* a stake deeper than the limit (and 10 cm: the rest is the ground's own roughness) */
+static int too_deep(const rp_route* r, const rp_stake* s) {
+    return r->p.depth_max > 0 && fabs(s->delta) > r->p.depth_max + 0.1;
+}
+
+/* marks where the dirt is missing or the cut is too deep, so that the next try looks for another way; returns how many spots */
+static int mark_spots(rp_route* r) {
+    const rp_result* o = &r->res;
+    double radius = 1.5 * r->p.cell_coarse;
+    int first = r->ng;
+    for (int i = 0; i < o->stake_count && r->ng - first < MAX_SPOTS; i++) {
+        const rp_stake* s = &o->stakes[i];
+        int lacks = r->p.w_haul > 0 && s->spare < 0 && s->delta > 0.1;
+        if (!lacks && !too_deep(r, s)) continue;
+        int near_one = 0;
+        for (int k = first; k < r->ng; k++) near_one |= hypot(r->guides[k].x - s->x, r->guides[k].z - s->z) < 0.5 * radius;
+        if (near_one) continue;
+        rp_guide g = { RP_GUIDE_AVOID, s->x, s->z, radius, r->p.w_dist + r->p.w_earth };
+        r->guides[r->ng++] = g;
+    }
+    return r->ng - first;
+}
+
+/* every segment is done: keep the best road so far; 1 = another try was opened */
+static int route_finish(rp_route* r) {
+    double score = 0;
+    route_join(r);
+    if (r->st == RP_FAILED) return 0;
+    if (!route_haul(r, 0, &score)) { r->st = RP_FAILED; snprintf(r->text, sizeof r->text, "sem memoria"); return 0; }
+    double little = 0.1 * r->p.station_spacing * r->p.road_width;   /* 10 cm of dirt on one stake's stretch */
+    int wrong = r->p.w_haul > 0 && r->res.missing > little;
+    for (int i = 0; i < r->res.stake_count && !wrong; i++) wrong = too_deep(r, &r->res.stakes[i]);
+    int again = wrong && r->tries < MAX_TRIES && mark_spots(r) > 0;
+    int samples = r->res.samples + r->best.samples, reexp = r->res.reexpansions + r->best.reexpansions;
+    if (!r->best.stakes || score < r->best_score) {
+        free(r->best.path); free(r->best.stakes);
+        r->best = r->res; r->best_score = score;
+    } else { free(r->res.path); free(r->res.stakes); }
+    memset(&r->res, 0, sizeof r->res);
+    r->best.samples = samples; r->best.reexpansions = reexp;
+    if (again) {
+        for (int i = 0; i < r->nseg; i++) { rp_destroy(r->seg[i]); r->seg[i] = NULL; }
+        r->tries++; r->cur = 0;
+        return route_open_segment(r);
+    }
+    r->res = r->best; r->res.tries = r->tries;
+    memset(&r->best, 0, sizeof r->best);
+    r->res.missing_back = r->res.missing;
+    if (r->p.w_haul > 0 && r->res.missing > little) route_haul(r, 1, &score);
+    r->st = RP_DONE;
+    return 0;
+}
+
 rp_status rp_route_step(rp_route* r) {
     if (r->st != RP_READY || r->cur >= r->nseg) return r->st;
     rp_status s = rp_step(r->seg[r->cur]);
     if (s == RP_FAILED) {
         r->st = RP_FAILED;
         snprintf(r->text, sizeof r->text, "trecho %d/%d: %s", r->cur + 1, r->nseg, rp_status_text(r->seg[r->cur]));
+        if (r->best.stakes) {          /* a later try failed: the road already found stands */
+            r->res = r->best; r->res.tries = r->tries; r->res.missing_back = r->res.missing;
+            memset(&r->best, 0, sizeof r->best);
+            r->st = RP_DONE;
+            route_text(r);
+        }
         return r->st;
     }
     if (s == RP_DONE) {
         if (r->cur + 1 < r->nseg) { r->cur++; route_open_segment(r); return r->st; }
-        route_join(r);
-        if (r->st != RP_FAILED) r->st = RP_DONE;
+        if (route_finish(r) || r->st == RP_FAILED) return r->st;
     } else r->st = s;
     route_text(r);
     return r->st;

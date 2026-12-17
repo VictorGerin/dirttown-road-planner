@@ -5,6 +5,7 @@ Mod para **Dirt Town** que planeja estradas pelo terreno e marca as estacas no j
 - **Busca ponderada (A\*)** entre dois pontos, com pesos ajustáveis: distância, terraplenagem, rampa, curvas e tipo de solo.
 - **Amostragem multi-resolução com jitter:** uma grade grossa primeiro, depois grades cada vez mais finas só num corredor em volta do traçado. A fase da grade e a posição de cada amostra são aleatórias, controladas por uma **semente**: a mesma semente repete o resultado, outra semente gera uma alternativa.
 - **Greide ótimo:** programação dinâmica que minimiza corte + aterro respeitando a rampa máxima.
+- **Terra no sentido da obra:** prefere cortar no começo e aterrar à frente, para o trator só empurrar.
 - **Sugestões do jogador:** pontos **obrigatórios** (a rota passa por eles), pontos de **preferência** (atraem a estrada) e áreas a **evitar** (proibidas ou só caras).
 - **No jogo:**
   - **mini mapa** do relevo onde você clica no início, no fim e nas sugestões (ou marca a pé, com teclas);
@@ -14,7 +15,7 @@ Mod para **Dirt Town** que planeja estradas pelo terreno e marca as estacas no j
   - terraplenagem automática opcional (`terrain.flatten`).
 
 > **Estado:** o núcleo, o simulador e os testes rodam e passam fora do jogo. A DLL compila com o SDK do Mod Loader 4.x,
-> e o painel já rodou no jogo, mas **as estacas desenhadas na tela ainda não foram testadas dentro do jogo**. Veja [docs/roadmap.md](docs/roadmap.md).
+> e o painel já rodou no jogo, mas **as estacas desenhadas na tela e o painel em três etapas (0.4) ainda não foram testados dentro do jogo**. Veja [docs/roadmap.md](docs/roadmap.md).
 
 ![Traçado equilibrado no terreno sintético](docs/img/plano_equilibrado.png)
 
@@ -35,8 +36,8 @@ build\rp_sim.exe --balance 0.5 --via 700,350 --prefer 430,60,90,0.85 --avoid 600
 |---|---|
 | `core/` | O planejador em C puro, sem dependências ([rp.h](core/include/rp.h)) |
 | `sim/` | Simulador fora do jogo: terreno sintético, gera imagens BMP e CSV de estacas |
-| `tests/` | Testes do núcleo (plano, determinismo por semente, muro com passagem, greide) |
-| `mod/src/` | A DLL do mod (C++): ponte Luau, thread de cálculo, painel ImGui, teclas |
+| `tests/` | Testes do núcleo (plano, determinismo por semente, muro com passagem, greide), da projeção e do painel |
+| `mod/src/` | A DLL do mod (C++): um arquivo por assunto, listados em `state.h` |
 | `mod/road_planner/` | O pacote do mod: `mod.toml`, a DLL compilada e o script Luau |
 | `docs/` | Arquitetura, amostragem, função de custo, API do jogo, instalação, roadmap |
 
@@ -97,8 +98,10 @@ Veja [docs/instalacao.md](docs/instalacao.md). Resumo: Mod Loader 4.x com `exten
 
 | Tecla (padrão) | Ação |
 |---|---|
-| `F7` | abre/fecha o painel (mini mapa, pesos, semente, projeto) |
-| `Ctrl+J` / `Ctrl+K` | marca início / fim onde você está |
+| `F7` | abre/fecha o painel: 1 Marcar, 2 Ajustar, 3 Construir |
+| `Alt` (segurar) | com o painel aberto, mostra o mouse para usá-lo; sem `Alt`, a câmera fica livre |
+| `Ctrl+J` | marca o próximo ponto onde você está: primeiro o início, depois o fim |
+| `Ctrl+K` | opcional: marca ou muda só o fim |
 | `Ctrl+P` / `Ctrl+O` / `Ctrl+I` | adiciona ponto obrigatório / de preferência / área a evitar onde você está |
 | `Ctrl+Backspace` | remove a sugestão mais próxima |
 | `Ctrl+L` | calcula |

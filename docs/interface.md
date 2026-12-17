@@ -1,74 +1,101 @@
 # Interface no jogo
 
-O painel abre com `F7`. O fluxo é: **marcar → planejar → ver a prévia → ajustar → planejar de novo**, até gostar.
-Só então, se quiser, terraplenar.
+O painel abre com `F7` e tem três etapas, sempre com o mini mapa em cima: **1 Marcar → 2 Ajustar → 3 Construir**.
+
+A pé, bastam quatro teclas:
+
+| Tecla | Faz |
+|---|---|
+| `Ctrl+J` | marca o próximo ponto onde você está: primeiro o início, depois o fim. Com os dois marcados, começa uma estrada nova |
+| `Ctrl+L` | planeja |
+| `Ctrl+H` | mostra e esconde as estacas |
+| `F7` | abre o painel |
+| `Alt` (segurar) | usa o mouse no painel |
+
+Com o painel aberto a câmera continua livre. O mouse só aparece, e só clica no painel, enquanto `Alt` está apertado. Se você
+estiver digitando um texto ou arrastando um controle, pode soltar o `Alt`: a câmera volta quando terminar (`Enter` no texto).
+Com `Alt` apertado, `F7` não fecha o painel: solte antes ou clique no X.
+
+## 1 Marcar
+
+- **Botão grande:** marca o início aqui, depois o fim aqui; com os dois marcados, vira **Planejar a estrada**.
+- **Ou no mapa:** escolha o que marcar e clique.
+
+| Botão | Faz | A pé (opcional) |
+|---|---|---|
+| Inicio / Fim | as pontas da estrada | `Ctrl+J` (`Ctrl+K` muda só o fim) |
+| Passar | ponto **obrigatório**: a rota vira A → P1 → P2 → … → B, na ordem em que foram marcados | `Ctrl+P` |
+| Preferir | círculo que **atrai** a estrada (força de 0,1 a 0,9, cheia na metade interna do raio) | `Ctrl+O` |
+| Evitar | círculo **proibido** ou, sem "Proibido", só mais caro | `Ctrl+I` |
+| Apagar | apaga a sugestão mais próxima do clique (o botão direito faz o mesmo) | `Ctrl+Backspace` |
+
+- **Desfazer:** volta as últimas 50 mudanças nas marcas, uma a uma, inclusive "Limpar sugestoes" e as marcas trocadas
+  ao carregar um projeto.
+- **Preferência não é obrigação:** se chegar ao círculo exigir atravessar uma crista de rocha, a estrada pode
+  ignorá-lo. Para garantir a passagem, use **Passar**.
+- **Opcoes do mapa:** a área lida (de 256 a 2048 m), ler de novo em volta de você e centralizar.
+
+## 2 Ajustar
+
+- **Três modelos prontos:** Curta, Equilibrada e Menos terra.
+- **Largura** e **rampa máxima**.
+- **Evitar cortes fundos** (vem ligado, 0,5 m): espalha a terra e desvia para não abrir vala. Só passa do limite onde a
+  rampa máxima obriga. O resultado mostra o corte mais fundo e o aterro mais alto.
+- **Cortar primeiro, aterrar depois** (vem ligado): prefere a estrada em que a terra que sobra aparece antes do buraco,
+  para o trator só empurrar para a frente. Pode cortar um pouco mais no começo ou desviar o caminho.
+- **Terra no caminho:** o resultado diz se a terra de trás basta, ou quantos m³ faltam e perto de qual estaca.
+- **Comecar pelo outro lado:** aparece quando construir do fim para o início deixa faltar menos da metade. Troca as
+  pontas e planeja de novo; **Desfazer** volta.
+- **Tentar outro caminho:** calcula de novo com outra semente.
+- **Avancado:** rampa ideal, pesos, resolução, distância entre estacas e semente.
+- Se você mudar algo depois do cálculo, o painel avisa que é preciso planejar de novo.
+
+## 3 Construir
+
+- **Próxima estaca:** a mais perto que ainda falta, a distância até ela e quanto cortar ou aterrar.
+- **De onde vem a terra:** se é para cortar e empurrar para a frente, se o aterro usa o corte de trás ou se falta terra.
+- **Prontas:** uma estaca fica pronta sozinha quando o chão chega a 10 cm da altura dela. A seta pula as prontas.
+- **Perfil:** o chão (marrom) e a estrada (vermelho), com a área entre eles pintada (vermelho = corte, azul = aterro).
+  Passe o mouse para ver cada estaca.
 
 ## Mini mapa
 
-- **Leitura do relevo:** ao abrir o painel pela primeira vez, o mod lê o relevo em volta de você, numa grade de
-  96 × 96 pontos (com a área padrão de 1024 m, um ponto a cada 10,7 m).
-  - As alturas passam pela mesma fila de leitura do planejador, com prioridade, e levam cerca de meio segundo.
-  - **"Ler mapa em volta de mim"** lê de novo, centrado onde você está, com a área do slider (de 256 a 2048 m).
-- **O que aparece no mapa:**
-  - o relevo sombreado;
-  - a sua posição (círculo branco);
-  - o início (A, verde) e o fim (B, vermelho);
-  - as sugestões;
-  - a prévia do traçado, colorida trecho a trecho: vermelho é corte, azul é aterro e verde está no greide (mais forte = mais fundo);
-  - as amostras do planejador, se marcar "Mostrar amostras".
-- **Mouse:**
-  - clique esquerdo usa a ferramenta escolhida;
-  - clique direito apaga a sugestão mais próxima;
-  - a roda dá zoom em volta do cursor;
-  - o botão do meio arrasta o mapa.
-- **Coordenadas:** as do cursor aparecem no canto do mapa.
+- **Mostra:** o relevo, você (círculo branco), o início (A) e o fim (B), as sugestões, o traçado (vermelho é corte,
+  azul é aterro, verde está na altura), as estacas prontas (ponto verde) e a seta até a próxima.
+- **Mouse:** a roda dá zoom e o botão do meio arrasta. O clique só marca na etapa 1; nas outras, arrasta o mapa.
 
-### Ferramentas
+## No mundo 3D
 
-| Botão | Faz | A pé (tecla padrão) |
-|---|---|---|
-| Inicio | marca A | `Ctrl+J` |
-| Fim | marca B | `Ctrl+K` |
-| Passar | ponto **obrigatório**: a rota vira A → P1 → P2 → … → B, na ordem em que foram marcados | `Ctrl+P` |
-| Preferir | círculo que **atrai** a estrada: dentro dele os passos ficam mais baratos (até a "força", de 0,1 a 0,9, cheia na metade interna do raio) | `Ctrl+O` |
-| Evitar | círculo **proibido** ou, sem "Proibido", só mais caro | `Ctrl+I` |
-| Apagar | apaga a sugestão mais próxima do clique | `Ctrl+Backspace` (a mais próxima de você) |
+Uma haste em cada estaca, do chão até o greide, com o corte ou aterro que falta; a linha do eixo e as duas bordas da
+estrada pronta; e uma seta amarela no alto da tela que aponta para a próxima estaca que falta. Os números acompanham o
+terreno enquanto você cava. O desenho fica por cima da imagem: as estacas aparecem também através de morros.
 
-- **Raio e força:** os sliders que aparecem com as ferramentas Preferir e Evitar valem para os novos círculos, tanto
-  no mapa quanto a pé.
-- **Preferência não é obrigação:** se chegar ao círculo exigir atravessar uma crista de rocha, a estrada pode
-  ignorá-lo. Para garantir a passagem, use **Passar**.
-- **No mundo 3D:** o início, o fim e as sugestões aparecem como marcadores ("INICIO", "PASSAR AQUI",
-  "EVITAR (r 60 m)"), os 8 mais próximos de você.
+## Tamanho da tela
 
-## Prévia
-
-- **Perfil:** o terreno (marrom) e o greide (vermelho), com a área entre eles pintada (vermelho = corte, azul =
-  aterro). Passe o mouse sobre ele para ver a estaca, o terreno, o greide e o corte ou aterro.
-- **Totais:** semente, comprimento, corte, aterro, rampa máxima e número de estacas.
-- **No mundo 3D** (`Ctrl+H` ou "Estacas no mundo" esconde e mostra): uma haste em cada estaca, do chão até o greide, com
-  o corte ou aterro que falta; a linha do eixo e as duas bordas da estrada pronta, na altura do greide; e uma seta
-  amarela no alto da tela que aponta para a próxima estaca. Os números acompanham o terreno enquanto você cava. O
-  desenho fica por cima da imagem: as estacas aparecem também através de morros.
+O painel nunca é maior que a tela nem sai dela. Os botões dividem a linha enquanto o texto cabe e descem para a próxima
+quando não cabe. Em tela baixa, o conteúdo rola e as etapas ficam fixas no alto.
 
 ## Semente (determinismo)
 
 - **Mesmo resultado:** mesma semente + mesmos pontos e sugestões + mesmos pesos + mesmo terreno = **mesmo traçado,
   as mesmas estacas, o mesmo greide**. Os testes conferem isso (`semente 1234: rota identica`).
-- **Campo "Semente":** você digita o número que quiser.
-- **"Outra alternativa":** soma 1 à semente e calcula de novo.
-- **"Nova a cada calculo":** sorteia uma semente a cada vez. O número sorteado aparece no resultado: anote-o para
-  repetir aquele traçado.
+- **Campo da semente** (etapa 2, "Avancado"): você digita o número que quiser.
+- **"Tentar outro caminho":** soma 1 à semente e calcula de novo.
+- **"Nova a cada calculo":** sorteia uma semente a cada vez. O número sorteado fica no campo da semente:
+  anote-o para repetir aquele traçado.
 - **Trechos:** com pontos obrigatórios, o trecho *k* usa a semente + *k* × 1000003, o que também é determinístico.
 - **O terreno conta:** se ele mudou (alguém cavou), as alturas mudam e o resultado também pode mudar.
 
 ## Projeto
 
+Fica no fim de todas as etapas, em "Projeto: salvar e carregar".
+
 - **"Salvar"** grava em `Dirt Town\mods\road_planner\projects\<nome>.txt`:
   - a semente e os pesos;
   - o início e o fim;
   - todas as sugestões.
-- **"Carregar"** restaura tudo isso. É só clicar em **Planejar** para refazer o mesmo traçado.
+- **Projetos antigos** (antes da 0.5) abrem com "Cortar primeiro" desligado, para repetir o mesmo traçado.
+- **"Carregar"** restaura tudo isso. É só clicar em **Planejar a estrada** para refazer o mesmo traçado.
 - **Formato:** texto simples, uma chave por linha. Dá para editar à mão ou compartilhar com outro jogador:
 
 ```text

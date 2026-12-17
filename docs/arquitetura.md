@@ -13,7 +13,7 @@ sequenceDiagram
     participant L as Script Luau (maquina)
     participant T as Terreno do jogo
 
-    J->>D: Ctrl+J / Ctrl+K (inicio, fim) e Ctrl+L ou "Planejar"
+    J->>D: Ctrl+J (inicio, depois fim) e Ctrl+L ou "Planejar"
     D->>D: rp_create: grade grossa com jitter, fila de pedidos
     loop cada tick (60/s)
         L->>D: roadplanner.requests(300)
@@ -36,14 +36,16 @@ sequenceDiagram
 |---|---|---|---|
 | Núcleo | `core/src/rp.c` | qualquer | amostragem, A\*, corredor, greide (DP), estacas, sugestões; `rp_route` junta os trechos entre pontos obrigatórios. Não conhece o jogo |
 | Câmera e chão | `mod/src/game_view.cpp`, `view_math.h` | principal / desenho | lê altura, solo e câmera do jogo; projeta pontos do mundo na tela |
-| Estacas no mundo | `mod/src/road_planner.cpp`, `BuildWorld` / `DrawWorld` | principal / desenho | hastes, linha da estrada, bandeiras e seta; corte e aterro relidos 10 vezes por segundo |
-| Ponte Luau | `mod/src/road_planner.cpp` | a dos scripts | `roadplanner.requests/supply/status/stake_count/stake/points/width` |
-| Mini mapa | idem, `Overview` | a dos scripts / desenho | grade 96 × 96 de alturas (ids negativos na mesma fila, com prioridade) |
-| Projeto | idem, `SaveProject/LoadProject` | cálculo | arquivo texto em `projects\` (fora das threads do jogo) |
-| Cálculo | idem, `Worker()` | própria | roda `rp_step` (A\*, DP) fora das threads do jogo |
-| Painel | idem, `OnFrame()` | desenho | sliders, planta, perfil, totais |
-| Teclas | idem, `OnTick()` | principal | início, fim, painel, calcular |
-| Script | `mod/road_planner/scripts/road_planner.luau` | `step` e `render` | amostra o terreno, desenha estacas, terraplena |
+| Estacas no mundo | `mod/src/stakes.cpp` | principal / desenho | hastes, linha da estrada, bandeiras e seta; corte e aterro relidos 10 vezes por segundo; conta como prontas as estacas a até 10 cm do greide |
+| Ponte Luau | `mod/src/luau_api.cpp` | a dos scripts | `roadplanner.requests/supply/status/stake_count/stake/points/width` |
+| Mini mapa e perfil | `mod/src/minimap.cpp` | desenho | relevo (grade 256 × 256), prévia, cliques, zoom |
+| Alturas | `mod/src/ground_feed.cpp` | principal | responde aos pedidos do mapa e da rota, cerca de 2 ms por tick |
+| Projeto | `mod/src/projects.cpp` | cálculo | arquivo texto em `projects\` (fora das threads do jogo) |
+| Marcas e cálculo | `mod/src/planning.cpp` | própria (`Worker`) | início, fim, sugestões e desfazer; roda `rp_step` (A\*, DP) fora das threads do jogo |
+| Painel | `mod/src/panel.cpp`, `ui.h` | desenho | as três etapas; `ui.h` calcula as larguras pelo espaço que existe, para nada sair da folha |
+| Teclas | `mod/src/keys.cpp` | principal | início, fim, painel, calcular |
+| Script | `mod/road_planner/scripts/road_planner.luau` | `step` e `render` | amostra o terreno, desenha estacas, terraplena. `tools/make_scripts.ps1` gera dele os dois scripts do carrinho |
+| Estado comum | `mod/src/state.h` | todas | o que as partes compartilham e quem faz o quê |
 
 ## Concorrência
 

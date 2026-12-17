@@ -16,6 +16,13 @@ static double wall(double x, double z) {
     return 50;
 }
 
+/* 4 m up over a hollow and then a hill, or the hill first: the same ground seen from each end */
+static double hollow_hill(double x, double z) { (void)z; return 50 - 4 * exp(-pow((x - 150) / 35, 2)) + 6 * exp(-pow((x - 350) / 35, 2)); }
+static double hump(double x, double z) { (void)z; return 50 + 5 * exp(-pow((x - 240) / 15, 2)); }
+static double hill_hollow(double x, double z) { return hollow_hill(500 - x, z); }
+/* a deep hollow on the straight line; past z = 130 the ground is flat */
+static double pit(double x, double z) { double d = hypot(x - 250, z); return 50 - 14 * exp(-d * d / (60 * 60)); }
+
 static rp_planner* run(const rp_params* p, rp_vec2 a, rp_vec2 b, hfn h) {
     rp_planner* pl = rp_create(p, a, b);
     rp_request req[512];
@@ -134,6 +141,70 @@ int main(void) {
         for (int i = 0; same && i < x1->stake_count; i++) same = x1->stakes[i].x == x2->stakes[i].x && x1->stakes[i].grade == x2->stakes[i].grade;
         CHECK(same, "semente 1234: rota identica nas duas execucoes");
         rp_route_destroy(r1); rp_route_destroy(r2);
+    }
+
+    /* 6. the dirt goes from the start to the end */
+    {
+        rp_params q; rp_params_default(&q);
+        rp_vec2 A = { 0, 0 }, B = { 500, 0 };
+        q.margin = 0.05; q.cell_coarse = 16;
+        q.grade_max = 0.06; q.grade_ideal = 0.04;
+        q.depth_max = 0;                           /* this rule alone; the limit on depth has its own check below */
+        q.w_haul = 0;
+        rp_route* off = run_route(&q, A, B, NULL, 0, hollow_hill);
+        q.w_haul = 1;
+        rp_route* on = run_route(&q, A, B, NULL, 0, hollow_hill);
+        const rp_result *r0 = rp_route_result(off), *r1 = rp_route_result(on);
+        CHECK(rp_route_status(on) == RP_DONE && r0->missing > 100 && r1->missing < 0.35 * r0->missing,
+              "terra: buraco antes do morro, faltavam %.0f m3 e agora %.0f m3 (corte %.0f->%.0f, aterro %.0f->%.0f)", r0->missing, r1->missing, r0->cut, r1->cut, r0->fill, r1->fill);
+        CHECK(r1->max_grade <= q.grade_max + 1e-6 || r1->max_grade <= r0->max_grade + 1e-6, "terra: respeita a rampa maxima (%.1f %%)", r1->max_grade * 100);
+        double sp = 0, worst_sp = 0;
+        for (int i = 0; i < r1->stake_count; i++) worst_sp = fmin(worst_sp, sp = r1->stakes[i].spare);
+        CHECK(fabs(-worst_sp - r1->missing) < 1e-6 && fabs(sp - (r1->cut - r1->fill)) < 1e-6, "terra: a sobra por estaca fecha com os totais");
+        CHECK(r1->missing_back < 0.75 * r1->missing, "terra: pelo outro lado faltaria menos (%.0f m3 contra %.0f m3)", r1->missing_back, r1->missing);
+        double hollow_first = r1->missing;
+        rp_route_destroy(off); rp_route_destroy(on);
+
+        rp_route* good = run_route(&q, A, B, NULL, 0, hill_hollow);
+        const rp_result* r2 = rp_route_result(good);
+        /* the ramp at the foot of the hill needs a little dirt before the first cut: a blade or two, not none */
+        CHECK(r2->missing < 20 && r2->missing < hollow_first, "terra: morro antes do buraco, quase nada falta (%.0f m3)", r2->missing);
+        rp_route_destroy(good);
+
+        /* 7. depth: a narrow hump, with the limit off (one trench) and on (a little cut, a little fill) */
+        double deep[2] = { 0, 0 };
+        for (int on_ = 0; on_ < 2; on_++) {
+            q.depth_max = on_ ? 0.5 : 0;
+            rp_route* rd = run_route(&q, A, B, NULL, 0, hump);
+            const rp_result* x = rp_route_result(rd);
+            for (int i = 0; i < x->stake_count; i++) deep[on_] = fmax(deep[on_], fabs(x->stakes[i].delta));
+            CHECK(x->max_grade <= q.grade_max + 1e-6, "fundo: respeita a rampa maxima (%.1f %%)", x->max_grade * 100);
+            rp_route_destroy(rd);
+        }
+        CHECK(deep[1] < 0.8 * deep[0], "fundo: corte ou aterro mais fundo de %.2f m para %.2f m", deep[0], deep[1]);
+
+        rp_params_default(&q);
+        rp_params_balance(&q, 0.5);
+        off = NULL;
+        q.w_haul = 0; off = run_route(&q, A, B, NULL, 0, pit);
+        q.w_haul = 1; on = run_route(&q, A, B, NULL, 0, pit);
+        r0 = rp_route_result(off); r1 = rp_route_result(on);
+        CHECK(r1->missing <= r0->missing + 1, "terra: buraco fundo, %.0f m3 (%.0f m) -> %.0f m3 (%.0f m), %d caminhos", r0->missing, r0->length, r1->missing, r1->length, r1->tries);
+        rp_route_destroy(off); rp_route_destroy(on);
+
+        rp_guide via = { RP_GUIDE_VIA, 250, 40, 0, 0 };
+        rp_params_default(&q);
+        on = run_route(&q, A, B, &via, 1, hollow_hill);
+        r1 = rp_route_result(on);
+        double off_via = 1e9;
+        for (int i = 0; i < r1->stake_count; i++) if (hypot(r1->stakes[i].x - 250, r1->stakes[i].z - 40) < 1e-6) off_via = fabs(r1->stakes[i].delta);
+        CHECK(off_via < 0.1, "terra: o ponto obrigatorio continua na altura do chao (%.2f m)", off_via);
+        rp_route* again = run_route(&q, A, B, &via, 1, hollow_hill);
+        const rp_result* r3 = rp_route_result(again);
+        int same = r1->stake_count == r3->stake_count;
+        for (int i = 0; same && i < r1->stake_count; i++) same = r1->stakes[i].grade == r3->stakes[i].grade && r1->stakes[i].x == r3->stakes[i].x;
+        CHECK(same, "terra: mesma semente, mesma estrada");
+        rp_route_destroy(on); rp_route_destroy(again);
     }
 
     printf(fails ? "\n%d falha(s)\n" : "\ntudo certo\n", fails);
