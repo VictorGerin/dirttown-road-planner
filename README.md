@@ -1,120 +1,150 @@
 # Dirt Town Road Planner
 
-Mod para **Dirt Town** que planeja estradas pelo terreno e marca as estacas no jogo.
+**Versão 0.1.0 Alpha** · mod para **Dirt Town** que planeja uma estrada entre dois pontos e mostra no jogo onde cortar e onde aterrar.
 
-- **Busca ponderada (A\*)** entre dois pontos, com pesos ajustáveis: distância, terraplenagem, rampa, curvas e tipo de solo.
-- **Amostragem multi-resolução com jitter:** uma grade grossa primeiro, depois grades cada vez mais finas só num corredor em volta do traçado. A fase da grade e a posição de cada amostra são aleatórias, controladas por uma **semente**: a mesma semente repete o resultado, outra semente gera uma alternativa.
-- **Greide ótimo:** programação dinâmica que minimiza corte + aterro respeitando a rampa máxima.
-- **Terra no sentido da obra:** prefere cortar no começo e aterrar à frente, para o trator só empurrar.
-- **Sugestões do jogador:** pontos **obrigatórios** (a rota passa por eles), pontos de **preferência** (atraem a estrada) e áreas a **evitar** (proibidas ou só caras).
-- **No jogo:**
-  - **mini mapa** do relevo onde você clica no início, no fim e nas sugestões (ou marca a pé, com teclas);
-  - **prévia** colorida por corte e aterro no mapa e no perfil;
-  - **semente** editável e projeto salvo, para repetir o mesmo traçado;
-  - **estacas no mundo**: hastes, linha da estrada e seta até a próxima estaca, com corte e aterro ao vivo, a pé e sem carrinho;
-  - terraplenagem automática opcional (`terrain.flatten`).
-
-> **Estado:** o núcleo, o simulador e os testes rodam e passam fora do jogo. A DLL compila com o SDK do Mod Loader 4.x,
-> e o painel já rodou no jogo, mas **as estacas desenhadas na tela e o painel em três etapas (0.4) ainda não foram testados dentro do jogo**. Veja [docs/roadmap.md](docs/roadmap.md).
+> *English:* a Dirt Town mod that plans a road between two points over the real terrain (weighted A\*, multi-resolution
+> sampling, optimal grade line), shows stakes, cut and fill in the world, and can plant the game's own grade sticks so
+> the bulldozer's *Hold grade* follows the road. Needs Dirt Town Mod Loader 4.x. UI in Portuguese.
 
 ![Traçado equilibrado no terreno sintético](docs/img/plano_equilibrado.png)
 
-*Terreno sintético de 1 km²: crista de rocha (cinza), vale com lama (marrom). Pontos amarelos = grade de 32 m;
-azul/rosa/verde = níveis 16, 8 e 4 m, só no corredor. Linha vermelha = traçado; pontos brancos = estacas.*
+## O que ele faz
 
-Com sugestões: um ponto obrigatório (anel preto), um ponto de preferência (verde) e uma área proibida (vermelho):
+- **Planeja a estrada** pelo relevo de verdade: evita morros, rampas fortes, curvas fechadas e solo ruim, com pesos que você ajusta.
+- **Mini mapa clicável:** marque início, fim, pontos obrigatórios, pontos de preferência e áreas a evitar.
+- **Altura da estrada:** escolha a altura no início, no fim e em cada ponto de passagem; a subida máxima é respeitada.
+- **Estacas no mundo:** hastes, linha da estrada e uma seta até a próxima estaca, com o corte ou aterro de cada uma, atualizados enquanto você cava.
+- **Andamento da obra:** cada estaca fica pronta sozinha quando o chão chega a 10 cm da altura certa.
+- **Varas de marcação do jogo:** um botão finca uma vara do próprio jogo em cada estaca, já na altura da estrada. Escolha essa cor no buldôzer e ligue o *Hold grade*.
+- **Terra no sentido da obra:** prefere cortar antes e aterrar depois, para o trator só empurrar para a frente.
+- **Tudo a pé:** não precisa de carrinho nem de máquina para planejar.
+- **Repetível:** a mesma semente gera o mesmo traçado; projetos podem ser salvos e carregados.
+
+![Traçado com sugestões](docs/img/plano_sugestoes.png)
+
+*Terreno sintético do simulador: um ponto obrigatório (anel preto), um de preferência (verde) e uma área proibida (vermelho).*
+
+## Estado (Alpha)
+
+| Parte | Situação |
+|---|---|
+| Planejamento, painel, mini mapa, estacas no mundo | Funcionando no jogo |
+| Varas de marcação do jogo | Testadas fora do jogo com a função real do jogo; uso no jogo ainda em teste |
+| Leitura do terreno sem carrinho, estacas e varas | **Só no build `25c710534b58` do Dirt Town 0.2.0**. Em outro build o mod avisa no log e essas partes desligam |
+| Terraplenagem automática (`Ctrl+U`) | Experimental, precisa do Luau estendido e do carrinho |
+| Multiplayer | Não testado. O plano é só de quem calcula |
+
+**Faça backup do save** antes de usar as varas ou a terraplenagem: as mudanças ficam gravadas no jogo.
+
+## Instalar
+
+1. Instale o [Dirt Town Mod Loader](https://www.nexusmods.com/dirttown/mods/87) 4.x.
+2. Baixe `road_planner-0.1.0-alpha.zip` em [Releases](../../releases).
+3. Extraia a pasta `road_planner` dentro de `Dirt Town\mods\`. Fica assim:
+
+   ```text
+   Dirt Town\mods\road_planner\mod.toml
+   Dirt Town\mods\road_planner\road_planner.dll
+   Dirt Town\mods\road_planner\scripts\road_planner.luau
+   ```
+4. Abra o jogo. Em `Dirt Town\mods\modloader.log` deve aparecer `road_planner: pronto`.
+
+Detalhes e o modo com carrinho: [docs/instalacao.md](docs/instalacao.md).
+
+## Usar
+
+1. Aperte **F7** para abrir o painel. Segure **Alt** para usar o mouse; sem Alt, a câmera fica livre.
+2. **1 Marcar:** clique no mini mapa o início e o fim, ou ande até lá e aperte `Ctrl+J` em cada ponto.
+3. **2 Ajustar:** escolha um modelo (trilha, comum, caminhão pesado), mexa nos pesos ou peça outro caminho.
+4. **3 Construir:** siga a seta amarela até a próxima estaca e corte ou aterre o que ela pede. Se quiser, aperte **Fincar as varas**.
+
+| Tecla (padrão) | Ação |
+|---|---|
+| `F7` | abre e fecha o painel |
+| `Alt` (segurar) | mouse no painel |
+| `Ctrl+J` | marca onde você está: primeiro o início, depois o fim |
+| `Ctrl+K` | muda só o fim |
+| `Ctrl+P` / `Ctrl+O` / `Ctrl+I` | ponto obrigatório / de preferência / área a evitar onde você está |
+| `Ctrl+Backspace` | remove a sugestão mais próxima |
+| `Ctrl+L` | calcula |
+| `Ctrl+H` | mostra e esconde as estacas no mundo |
+| `Ctrl+U` | terraplenagem automática (host, com o carrinho; experimental) |
+
+As teclas mudam nas configurações do Mod Loader. Tudo sobre o painel: [docs/interface.md](docs/interface.md).
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    A[Início e fim] --> B[Lê o relevo: grade grossa, depois fina só no corredor]
+    B --> C[A* com custo: distância, terra, rampa, curva, solo]
+    C --> D[Greide ótimo: menos corte e aterro]
+    D --> E[Estacas, seta e varas no jogo]
+```
+
+- **Amostragem multi-resolução com jitter:** grade de 32 m, depois 16, 8 e 4 m só perto do traçado. A posição das amostras depende da semente.
+- **Greide por programação dinâmica:** a linha de altura que minimiza corte + aterro sem passar da rampa máxima.
+- O cálculo roda em outra thread; o jogo não trava.
+
+Mais: [arquitetura](docs/arquitetura.md) · [amostragem](docs/amostragem.md) · [função de custo](docs/custo.md) · [o que o jogo oferece](docs/api-jogo.md).
+
+## Compilar
+
+Precisa do Visual Studio 2022 ou mais novo, com "Desenvolvimento para desktop com C++".
 
 ```bat
+build.bat              :: núcleo, simulador e testes
+tools\fetch_sdk.bat    :: baixa o SDK do Mod Loader em third_party\
+build.bat mod          :: também a DLL (mod\road_planner\road_planner.dll) e o teste do painel
+tools\test_luau.bat    :: script Luau com o jogo simulado (precisa do luau.exe oficial)
+tools\test_sticks.bat  :: função das varas do próprio jogo, fora do jogo (precisa do Dirt Town instalado)
+```
+
+O CI do GitHub compila e roda os testes a cada push.
+
+### Simulador
+
+Planeja num terreno sintético de 1 km² e gera imagens e CSV, sem o jogo:
+
+```bat
+mkdir out
+build\rp_sim.exe --alts 3 --balance 0.5 --out out
 build\rp_sim.exe --balance 0.5 --via 700,350 --prefer 430,60,90,0.85 --avoid 600,700,90,0 --out out
 ```
 
-![Traçado com sugestões](docs/img/plano_sugestoes.png)
+| Opção | Padrão | O que faz |
+|---|---|---|
+| `--balance` | — | 0 = estrada mais curta, 1 = menos terraplenagem |
+| `--seed`, `--alts` | 1, 1 | semente inicial e quantas alternativas |
+| `--gmax`, `--gideal` | 0.12, 0.09 | rampa máxima e ideal (fração) |
+| `--curve` | 1.5 | peso das curvas |
+| `--coarse`, `--fine` | 32, 4 | célula da grade grossa e da final (m) |
+| `--jitter` | 0.8 | quanto cada amostra se move na célula (0 a 1) |
+| `--budget` | 300 | alturas lidas por tick |
+| `--ax --az --bx --bz` | 80 120 930 900 | início e fim |
+| `--terrain` | 7 | semente do terreno |
+| `--via X,Z` | — | ponto obrigatório (repita, na ordem) |
+| `--prefer X,Z,R,F` | — | ponto de preferência: raio R, força F (0,1 a 0,9) |
+| `--avoid X,Z,R[,C]` | — | área a evitar: C = 0 proibida, C > 0 custo extra por metro |
 
 ## Estrutura
 
 | Pasta | O que tem |
 |---|---|
 | `core/` | O planejador em C puro, sem dependências ([rp.h](core/include/rp.h)) |
-| `sim/` | Simulador fora do jogo: terreno sintético, gera imagens BMP e CSV de estacas |
-| `tests/` | Testes do núcleo (plano, determinismo por semente, muro com passagem, greide), da projeção e do painel |
-| `mod/src/` | A DLL do mod (C++): um arquivo por assunto, listados em `state.h` |
-| `mod/road_planner/` | O pacote do mod: `mod.toml`, a DLL compilada e o script Luau |
-| `docs/` | Arquitetura, amostragem, função de custo, API do jogo, instalação, roadmap |
+| `mod/src/` | A DLL (C++): painel, mini mapa, estacas, varas, leitura do jogo |
+| `mod/road_planner/` | O pacote do mod: `mod.toml`, DLL e script Luau |
+| `sim/` | Simulador com terreno sintético |
+| `tests/` | Testes do núcleo, da projeção, do painel, do script e das varas |
+| `docs/` | Documentação e [roadmap](docs/roadmap.md) |
 
-## Compilar
+## Aviso
 
-Precisa do Visual Studio 2022+ com "Desenvolvimento para desktop com C++".
+Mod de fã, sem ligação com os criadores de Dirt Town. Parte do mod lê a memória do jogo em endereços achados por
+engenharia reversa de um build específico; o mod confere o build e os bytes antes e desliga essas partes se não baterem.
+Use por sua conta, com backup do save.
 
-```bat
-build.bat              :: núcleo + simulador + testes (roda os testes)
-tools\fetch_sdk.bat    :: baixa o SDK do Mod Loader (veilednet/DirtTownModLoader) em third_party\
-build.bat mod          :: também a DLL: mod\road_planner\road_planner.dll
-```
+## Licença
 
-## Testar sem o jogo
-
-O script Luau do mod também é testado com o jogo simulado, usando o [Luau oficial](https://github.com/luau-lang/luau/releases) (`luau-windows.zip`, com o `luau.exe` no PATH ou em `tools\luau\`):
-
-```bat
-tools\test_luau.bat
-```
-
-### Simulador
-
-```bat
-mkdir out
-build\rp_sim.exe --alts 3 --balance 0.5 --out out
-```
-
-| Opção | Padrão | O que faz |
-|---|---|---|
-| `--balance` | — | 0 = estrada mais curta, 1 = menos terraplenagem |
-| `--seed`, `--alts` | 1, 1 | semente inicial e quantas alternativas (sementes seguidas) |
-| `--gmax`, `--gideal` | 0.12, 0.09 | rampa máxima e ideal (fração) |
-| `--curve` | 1.5 | peso das curvas |
-| `--coarse`, `--fine` | 32, 4 | célula da grade grossa e da final (m) |
-| `--jitter` | 0.8 | quanto cada amostra se move dentro da célula (0..1) |
-| `--budget` | 300 | alturas respondidas por tick (simula o custo no jogo) |
-| `--ax --az --bx --bz` | 80 120 930 900 | início e fim |
-| `--terrain` | 7 | semente do terreno sintético |
-| `--via X,Z` | — | ponto obrigatório (repita para vários, na ordem) |
-| `--prefer X,Z,R,F` | — | ponto de preferência: raio R, força F (0,1 a 0,9) |
-| `--avoid X,Z,R[,C]` | — | área a evitar: C = 0 proibida, C > 0 custo extra por metro |
-
-Exemplo (terreno sintético, A→B em linha reta = 1153 m):
-
-| Pesos | Comprimento | Corte + aterro | Rampa máx | Amostras | Ticks |
-|---|---|---|---|---|---|
-| `--balance 0.05` (curta) | 1401 m | 393 m³ | 12,0 % | 10 302 | 38 |
-| `--balance 0.5`, sementes 1, 2, 3 | 1438 / 1462 / 1444 m | 174 / 99 / 285 m³ | 12 / 9 / 12 % | 12 832 / 20 164 / 42 011 | 46 / 71 / 145 |
-| `--balance 0.95` (menos terra) | 2311 m | 161 m³ | 8,5 % | 43 174 | 149 |
-
-Com 300 alturas por tick, 150 ticks = 2,5 s de jogo.
-
-## No jogo
-
-Veja [docs/instalacao.md](docs/instalacao.md). Resumo: Mod Loader 4.x com `extended luau = true`, a pasta
-`mod/road_planner` em `Dirt Town\mods\`. O carrinho de topografia só é preciso para o `Ctrl+U`.
-
-| Tecla (padrão) | Ação |
-|---|---|
-| `F7` | abre/fecha o painel: 1 Marcar, 2 Ajustar, 3 Construir |
-| `Alt` (segurar) | com o painel aberto, mostra o mouse para usá-lo; sem `Alt`, a câmera fica livre |
-| `Ctrl+J` | marca o próximo ponto onde você está: primeiro o início, depois o fim |
-| `Ctrl+K` | opcional: marca ou muda só o fim |
-| `Ctrl+P` / `Ctrl+O` / `Ctrl+I` | adiciona ponto obrigatório / de preferência / área a evitar onde você está |
-| `Ctrl+Backspace` | remove a sugestão mais próxima |
-| `Ctrl+L` | calcula |
-| `Ctrl+H` | mostra / esconde as estacas no mundo |
-| `Ctrl+U` | terraplenagem automática ao longo das estacas (host, com o carrinho) |
-
-## Documentação
-
-- [Interface](docs/interface.md): mini mapa, ferramentas, prévia, semente, projeto
-- [Arquitetura](docs/arquitetura.md): quem faz o quê (DLL, Luau, jogo)
-- [Amostragem](docs/amostragem.md): multi-resolução, jitter, corredor, re-alargamento
-- [Função de custo](docs/custo.md): os pesos e como normalizar
-- [API do jogo](docs/api-jogo.md): o que o Mod Loader oferece de terreno, mapa e marcação
-- [Instalação](docs/instalacao.md) · [Roadmap](docs/roadmap.md)
-
-Licença MIT. Usa o SDK do [Dirt Town Mod Loader](https://github.com/veilednet/DirtTownModLoader) (MIT) e Dear ImGui (MIT), baixados na compilação.
+[MIT](LICENSE). Usa o SDK do [Dirt Town Mod Loader](https://github.com/veilednet/DirtTownModLoader) (MIT) e
+[Dear ImGui](https://github.com/ocornut/imgui) (MIT), baixados na compilação.

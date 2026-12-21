@@ -1,6 +1,6 @@
 # Instalação no jogo
 
-> As estacas desenhadas pela DLL e o painel em três etapas ainda não foram testados dentro do jogo.
+> Versão 0.1.0 Alpha. As varas de marcação ainda estão em teste dentro do jogo.
 
 1. **Mod Loader:** instale o [Dirt Town Mod Loader](https://www.nexusmods.com/dirttown/mods/87) 4.x.
 2. **Luau estendido:** em `Dirt Town\mod_configs\mod_loader.ini`, coloque `extended luau = true` e reinicie o jogo.
