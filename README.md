@@ -34,6 +34,10 @@
 | Terraplenagem automática (`Ctrl+U`) | Experimental, precisa do Luau estendido e do carrinho |
 | Multiplayer | Não testado. O plano é só de quem calcula |
 
+> **Atenção:** o Dirt Town foi atualizado em 21/12/2026. Esta Alpha foi feita para o build `25c710534b58`; no build novo o
+> Mod Loader pode não carregar a DLL até ser atualizado, e o mod desliga terreno sem carrinho, estacas e varas. Uma versão
+> para o build novo vem em seguida.
+
 **Faça backup do save** antes de usar as varas ou a terraplenagem: as mudanças ficam gravadas no jogo.
 
 ## Instalar
