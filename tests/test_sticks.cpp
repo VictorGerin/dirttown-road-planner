@@ -18,10 +18,16 @@ int main(){ setvbuf(stdout,0,_IONBF,0);
   auto o=(uint64_t*)(B+(i->OriginalFirstThunk?i->OriginalFirstThunk:i->FirstThunk)); auto t=(uint64_t*)(B+i->FirstThunk);
   for(;*o;o++,t++){ void*p=0; if(h) p=(*o>>63)?(void*)GetProcAddress(h,(char*)(*o&0xffff)):(void*)GetProcAddress(h,(char*)B+*o+2); DWORD q; VirtualProtect(t,8,PAGE_READWRITE,&q); *t=(uint64_t)p; p?got++:miss++; } }
  printf("imports %d, missing %d\n",got,miss);
- DWORD q; VirtualProtect(B+0x19f1b10,1,PAGE_EXECUTE_READWRITE,&q); B[0x19f1b10]=0xC3;
- static MLApi ml{}; ml.version=5; ml.game_id="25c710534b58"; ml.game=B; ok(sticks::Init(&ml),"Init");
- uint8_t* m=(uint8_t*)VirtualAlloc(0,1<<22,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE); uintptr_t s=(uintptr_t)m; *(float*)(m+0x1a58)=0.5f;
- for(int g=0;g<8;g++) *(uint32_t*)(m+0x1610+32*g+4)=1;
+ // per build: a routine to skip offline (rva, 0 = none), the stick spacing (site + this, float), the groups
+ struct TB { const char* id; uint32_t skip, spacing, groups; } T[] = {
+  { "25c710534b58", 0x19f1b10, 0x1a58, 0x1610 },
+  { "8bc760ee0dcf", 0, 0x1a98, 0x1650 } };
+ static MLApi ml{}; ml.version=5; ml.game=B; const TB* tb=0;
+ for(auto& t:T){ ml.game_id=t.id; if(sticks::Init(&ml)){tb=&t;break;} }
+ ok(tb!=0,"Init"); if(!tb) return 1; printf("build %s\n",tb->id);
+ DWORD q; if(tb->skip){ VirtualProtect(B+tb->skip,1,PAGE_EXECUTE_READWRITE,&q); B[tb->skip]=0xC3; }
+ uint8_t* m=(uint8_t*)VirtualAlloc(0,1<<22,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE); uintptr_t s=(uintptr_t)m; *(float*)(m+tb->spacing)=0.5f;
+ for(int g=0;g<8;g++) *(uint32_t*)(m+tb->groups+32*g+4)=1;
  using namespace sticks; static Stick v[FULL]; bool road;
  ok(Read(s,1,v,&road)==0&&!road,"vazio");
  Edit e{}; e.group=1;e.op=MODE;e.road=1; ok(Apply(s,e),"modo estrada"); ok(Read(s,1,v,&road)==0&&road,"grupo virou estrada");

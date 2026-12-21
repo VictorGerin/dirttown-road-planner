@@ -21,6 +21,7 @@ static double hollow_hill(double x, double z) { (void)z; return 50 - 4 * exp(-po
 static double hump(double x, double z) { (void)z; return 50 + 5 * exp(-pow((x - 240) / 15, 2)); }
 static double hill_hollow(double x, double z) { return hollow_hill(500 - x, z); }
 /* a deep hollow on the straight line; past z = 130 the ground is flat */
+static double slope6(double x, double z) { (void)z; return 50 + 0.06 * x; }
 static double pit(double x, double z) { double d = hypot(x - 250, z); return 50 - 14 * exp(-d * d / (60 * 60)); }
 
 static rp_planner* run(const rp_params* p, rp_vec2 a, rp_vec2 b, hfn h) {
@@ -233,7 +234,8 @@ int main(void) {
             const rp_result* x = rp_route_result(r);
             double mid = 0;
             for (int i = 0; i < x->stake_count; i++) if (hypot(x->stakes[i].x - 200, x->stakes[i].z) < 1e-6) mid = x->stakes[i].grade;
-            CHECK(fabs(x->stakes[0].grade - 52) < 0.06 && fabs(mid - 53) < 0.06 && fabs(x->stakes[x->stake_count - 1].grade - 48.5) < 0.06 && x->off_mark < 0.06 && x->max_grade <= q.grade_max + 1e-6,
+            double ok_ = q.fix_tol + 0.06;
+            CHECK(fabs(x->stakes[0].grade - 52) < ok_ && fabs(mid - 53) < ok_ && fabs(x->stakes[x->stake_count - 1].grade - 48.5) < ok_ && x->off_mark < ok_ && x->max_grade <= q.grade_max + 1e-6,
                   "altura: inicio %.2f, passagem %.2f, fim %.2f", x->stakes[0].grade, mid, x->stakes[x->stake_count - 1].grade);
             rp_route_destroy(r);
         }
@@ -248,6 +250,20 @@ int main(void) {
         rp_route* r = run_route(&q, A, near_b, NULL, 0, flat);
         const rp_result* x = rp_route_result(r);
         CHECK(x->max_grade <= q.grade_max + 1e-6 && x->off_mark > 7 && x->off_mark < 9 && x->off_at == x->stake_count - 1, "altura: alta demais para a rampa, faltam %.2f m", x->off_mark);
+        rp_route_destroy(r);
+    }
+
+    /* 10. a climb steeper than the max grade: the road looks for a longer way (zig-zag), it does not dig a trench at the end */
+    {
+        rp_vec2 A = { 0, 0 }, B = { 300, 0 };
+        rp_params q; rp_params_default(&q);
+        q.grade_max = 0.03; q.grade_ideal = 0.02;
+        rp_route* r = run_route(&q, A, B, NULL, 0, slope6);
+        const rp_result* x = rp_route_result(r);
+        double worst = 0, end = fabs(x->stakes[x->stake_count - 1].grade - x->stakes[x->stake_count - 1].terrain);
+        for (int i = 0; i < x->stake_count; i++) worst = fmax(worst, fabs(x->stakes[i].delta));
+        CHECK(x->length > 450 && worst < 2.0 && end <= q.fix_tol + 0.06 && fabs(x->stakes[0].delta) <= q.fix_tol + 0.06,
+              "subida forte: caminho de %.0f m (reta 300), corte ou aterro de ate %.2f m, fim a %.2f m da altura", x->length, worst, end);
         rp_route_destroy(r);
     }
 

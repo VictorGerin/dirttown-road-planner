@@ -41,8 +41,8 @@ static void Result() {
             if (ui::Wide("Comecar pelo outro lado")) { SwapEnds(); StartPlan(); return; }
         }
     }
-    if (g_snap.off_mark >= 0.15)
-        ui::Text("Na estaca E%d a estrada fica a %.1f m da altura pedida: aumente a subida maxima ou mude a altura.", g_snap.off_at, g_snap.off_mark);
+    if (g_snap.off_mark >= g_params.fix_tol + 0.05)
+        ui::Text("Nenhum caminho chega na altura pedida: na estaca E%d a estrada fica a %.1f m dela. Aumente a subida maxima, a folga ou mude a altura.", g_snap.off_at, g_snap.off_mark);
     if (g_before.has)
         paper::Note(Format("Antes: %.0f m, subida %.1f %%, cortar %.0f m3, aterrar %.0f m3, corte de ate %.2f m.", g_before.length,
                            g_before.max_grade * 100, g_before.cut, g_before.fill, g_before.deep_cut));
@@ -189,6 +189,8 @@ static void StepAdjust() {
     }
 
     Heights();
+    Measure("##ft", "Folga na altura do inicio e do fim (m)", &q.fix_tol, 1, 0.02f, 1, "%.2f");
+    paper::Note("A estrada chega a essa distancia da altura marcada, ou busca outro caminho.");
 
     static const char* const goals[] = { "Curta", "Equilibrada", "Menos terra" };
     static const double goal[] = { 0.05, 0.5, 0.95 };

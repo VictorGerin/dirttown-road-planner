@@ -70,6 +70,7 @@ typedef struct rp_params {
     double grade_step;      /* metres, height resolution of the grade DP          */
     int    fix_start, fix_end;  /* 1 = the road starts / ends at this height, 0 = at the ground's */
     double h_start, h_end;
+    double fix_tol;         /* metres the road may miss the height of the start, the end and a via (default 0.1) */
 
     uint64_t seed;        /* same seed -> same result; another seed -> an alternative */
 } rp_params;
