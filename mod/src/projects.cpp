@@ -27,6 +27,9 @@ static const struct { const char* key; double rp_params::*at; } KEYS[] = {
     { "station_spacing", &rp_params::station_spacing }, { "jitter", &rp_params::jitter },
     { "w_haul", &rp_params::w_haul }, { "depth_max", &rp_params::depth_max },
     { "fix_tol", &rp_params::fix_tol },
+    { "patch_points", &rp_params::patch_points }, { "patch_reach", &rp_params::patch_reach },
+    { "patch_spread", &rp_params::patch_spread }, { "spot_tries", &rp_params::spot_tries },
+    { "edge_margin", &rp_params::edge_margin }, { "check_step", &rp_params::check_step },
 };
 
 static void WriteSettings(FILE* f) {

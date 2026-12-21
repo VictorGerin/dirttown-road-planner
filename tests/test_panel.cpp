@@ -26,6 +26,8 @@ Read Height(uintptr_t, double x, double z, double* h) {
         if (hypot(g_snap.stakes[i].x - x, g_snap.stakes[i].z - z) < 0.01) *h = g_snap.stakes[i].grade - 0.05;
     return GOOD;
 }
+static double g_edge = -5000;                      // the map's low x side
+bool Area(uintptr_t, double out[4], double* cell) { *cell = 0.25; out[0] = g_edge; out[1] = -5000; out[2] = out[3] = 5000; return true; }
 double Soil(uintptr_t, double, double, double) { return 1; }
 }
 namespace camera { bool Init(const MLApi*) { return false; } bool Get(uintptr_t, ViewCam*) { return false; } }
@@ -396,6 +398,26 @@ int main(int argc, char** argv) {
         snprintf(g_sticks_note, sizeof g_sticks_note, "256 varas no grupo amarelo (Yellow). Faltaram 999: cada cor aceita 256. Aumente a distancia entre estacas.");
         g_step = S_ADJUST; Frame(1920, 1080);
     }
+    {   // the map ends just past the marks: the plan knows it and the whole width stays inside
+        double sides[4]; std::copy(g_land, g_land + 4, sides); bool had = g_has_land; Snapshot was = g_snap; Marks m = g_marks; int rev = g_plan_rev;
+        double lo = fmin(g_marks.a.x, g_marks.b.x) - 20;
+        g_marks.guides.clear(); g_has_land = true;
+        g_land[0] = lo; g_land[1] = -5000; g_land[2] = g_land[3] = 5000;
+        StartPlan();
+        rp_request q[256];
+        for (int guard = 0; g_rt && rp_route_status(g_rt) < RP_DONE && guard < 200000; guard++) {
+            int n = rp_route_requests(g_rt, q, 256);
+            for (int i = 0; i < n; i++) rp_route_supply(g_rt, q[i].id, Hill(q[i].x, q[i].z), 1);
+            rp_route_step(g_rt);
+        }
+        const rp_result* r = rp_route_result(g_rt);
+        double least = 1e9;
+        for (int i = 0; i < r->path_count; i++) least = fmin(least, r->path[i].x - lo - 0.5 * g_params.road_width);
+        ok(r->ground_count > 3 * r->length, "o chao entre as estacas e lido na celula do jogo");
+        ok(rp_route_status(g_rt) == RP_DONE && least >= g_params.edge_margin - 1e-6, "a pista inteira fica dentro do mapa, com a margem");
+        rp_route_destroy(g_rt); g_rt = nullptr;
+        std::copy(sides, sides + 4, g_land); g_has_land = had; g_snap = was; g_marks = m; g_plan_rev = rev;
+    }
     Marks fwd = g_marks;
     found = g_snap;
     g_plan_rev = g_rev;
@@ -406,7 +428,7 @@ int main(int argc, char** argv) {
     Undo();
     ok(g_marks.a.x == fwd.a.x && g_marks.la.h == fwd.la.h && g_marks.guides.front().x == fwd.guides.front().x, "desfazer volta as pontas");
     rp_route_destroy(g_rt); g_rt = nullptr;
-    g_snap = found; g_snap.deep_cut = g_snap.deep_fill = 12.34; g_snap.cut_at = g_snap.fill_at = 128; g_snap.missing = 1234; g_snap.missing_back = 300; g_snap.short_at = 128; g_snap.off_mark = 12.3; g_snap.off_at = 128;   // the longest texts, for the layout
+    g_snap = found; g_snap.deep_cut = g_snap.deep_fill = 12.34; g_snap.cut_at = g_snap.fill_at = 128; g_snap.missing = 1234; g_snap.missing_back = 300; g_snap.short_at = 128; g_snap.off_mark = 12.3; g_snap.off_at = 128; g_snap.side = 12345; g_snap.edge = -12;   // the longest texts, for the layout
     g_plan_rev = g_rev;
     Find(true)->Scroll.y = 0;
 

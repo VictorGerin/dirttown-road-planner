@@ -65,6 +65,29 @@ typedef struct rp_params {
                              redone with a corridor twice as wide (up to max_reexpand times)      */
     int    max_reexpand;
 
+    /* --- the ground around each point (docs/amostragem.md) ---
+     * One height cannot tell a flat road from a hillside. Around every point more heights are read, at random
+     * places from a normal distribution in x and in z, cut off at a limit; a plane through them gives the slope
+     * and its direction, and what is left over is the roughness. */
+    double patch_points;  /* heights around each point: 0 = only the point itself (3 at least otherwise)   */
+    double patch_reach;   /* the limit: 0 = the road's edge (half its width), 1 = half way to the next point */
+    double patch_spread;  /* standard deviation of the distribution, as a fraction of the limit            */
+    double spot_tries;    /* cells much wider than the road: places tried in each, the flattest is kept     */
+
+    /* --- the ground between the points --- a bump or a hollow between two points of the grid, or two stakes, is seen
+     * by neither. Each path found is read along its way, at random places; what it would take to drive over it is
+     * added to its cost and the search runs again, until the best path is one already read (or check_rounds) */
+    double check_step;    /* metres between those readings; 0 = off            */
+    double ground_step;   /* the same between the stakes of the finished road: the size of the ground's own cells (0.25 in
+                             the game) leaves no bump unseen; 0 = only the stakes */
+    double check_rounds;  /* paths read per level at most; 0 = off                        */
+
+    /* --- the map's edge --- the whole width of the road stays edge_margin metres inside the area. A start, end or
+     * via closer to the edge than that is still used: the road leaves it inwards, never nearer the edge than it is */
+    int    has_area;      /* 1 = the map ends at the four sides below             */
+    double area_x0, area_z0, area_x1, area_z1;
+    double edge_margin;   /* metres from the side of the road to the map's edge   */
+
     /* --- vertical alignment --- */
     double station_spacing; /* metres between stakes                              */
     double grade_step;      /* metres, height resolution of the grade DP          */
@@ -91,7 +114,11 @@ typedef struct {
     double grade;         /* designed road height                                  */
     double delta;         /* grade - terrain: > 0 fill, < 0 cut                    */
     double spare;         /* m3 cut minus m3 filled from the start up to here: < 0 = dirt is missing */
+    double worst;         /* like delta, the deepest cut or fill up to half way to the stakes beside it */
+    double side;          /* slope of the ground across the road, fraction: levelling it is in cut and fill */
 } rp_stake;
+
+typedef struct { double station, h; } rp_ground;   /* the ground read along the road */
 
 typedef struct {
     double cell;          /* cell size of the level                                */
@@ -110,10 +137,13 @@ typedef struct {
     /* stakes with the vertical alignment */
     int       stake_count;
     rp_stake* stakes;
+    int        ground_count;   /* readings between the stakes, in order */
+    rp_ground* ground;
     /* totals */
     double length;        /* metres */
     double cut;           /* m3 (approx: delta * width * spacing) */
     double fill;          /* m3 */
+    double side;          /* m3 of cut + fill (in both of the above) only to level the road across its width */
     double max_grade;     /* fraction, of the designed grade line */
     double missing;       /* m3: the most dirt missing at any point when working from the start (rp_route) */
     double missing_back;  /* the same when the road is built from the end to the start (its own best grade) */
@@ -147,6 +177,8 @@ const char* rp_status_text(const rp_planner* pl);
  * open until supplied; asking again returns the next ones (round robin), so a lost answer is
  * asked again later. */
 int         rp_requests(rp_planner* pl, rp_request* out, int max);
+/* 1 = a height around a point: rp_supply ignores its soil, no need to look it up (route ids too) */
+int         rp_only_height(int id);
 /* soil: cost factor of the ground there (1 = normal dirt, 0 = free, 3 = rock...). */
 void        rp_supply(rp_planner* pl, int id, double height, double soil);
 /* does the heavy work when the status is RP_READY; returns the new status. */

@@ -7,6 +7,7 @@ void ReadGround(uintptr_t site) {
     if (!ground::Ready()) return;
     std::unique_lock<std::mutex> lk(g_mx, std::try_to_lock);
     if (!lk.owns_lock()) return;                // the planner is computing: nothing is open then
+    g_has_land = ground::Area(site, g_land, &g_land_cell);
     static LARGE_INTEGER freq{};
     if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
     LARGE_INTEGER t0, t1;
@@ -45,7 +46,7 @@ void ReadGround(uintptr_t site) {
                 if (r == ground::FAIL) return;
                 if (r == ground::STALE && !take_stale) { left = true; continue; }
                 // off the map there is no ground: so dear that a road goes there only when a mark is there
-                rp_route_supply(g_rt, buf[i].id, h, r == ground::OUTSIDE ? 50.0 : ground::Soil(site, buf[i].x, h, buf[i].z));
+                rp_route_supply(g_rt, buf[i].id, h, r == ground::OUTSIDE ? 50.0 : rp_only_height(buf[i].id) ? 1.0 : ground::Soil(site, buf[i].x, h, buf[i].z));
                 done++;
             }
             if (done) any = got = true;

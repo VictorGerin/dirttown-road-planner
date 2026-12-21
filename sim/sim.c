@@ -88,6 +88,8 @@ int main(int argc, char** argv) {
     int alts = 1, budget = 300;
     double balance = -1;
     uint32_t tseed = 7;
+    int old_road = 0;
+    double bumps = 0;
     rp_vec2 a = { 80, 120 }, b = { 930, 900 };
     const char* out = "out";
     rp_guide guides[64];
@@ -106,6 +108,16 @@ int main(int argc, char** argv) {
         else if (!strcmp(k, "--haul")) p.w_haul = atof(v);
         else if (!strcmp(k, "--depth")) p.depth_max = atof(v);
         else if (!strcmp(k, "--width")) p.road_width = atof(v);
+        else if (!strcmp(k, "--points")) p.patch_points = atof(v);
+        else if (!strcmp(k, "--reach")) p.patch_reach = atof(v);
+        else if (!strcmp(k, "--spread")) p.patch_spread = atof(v);
+        else if (!strcmp(k, "--spots")) p.spot_tries = atof(v);
+        else if (!strcmp(k, "--edge")) { p.has_area = 1; p.area_x1 = p.area_z1 = 1024; p.edge_margin = atof(v); }
+        else if (!strcmp(k, "--check")) p.check_step = atof(v);
+        else if (!strcmp(k, "--ground")) p.ground_step = atof(v);
+        else if (!strcmp(k, "--rounds")) p.check_rounds = atof(v);
+        else if (!strcmp(k, "--bumps")) bumps = atof(v);
+        else if (!strcmp(k, "--road")) old_road = atoi(v);
         else if (!strcmp(k, "--budget")) budget = atoi(v);
         else if (!strcmp(k, "--terrain")) tseed = (uint32_t)atoi(v);
         else if (!strcmp(k, "--ax")) a.x = atof(v);
@@ -124,7 +136,7 @@ int main(int argc, char** argv) {
         else { fprintf(stderr, "opcao desconhecida: %s\n", k); return 2; }
     }
     if (balance >= 0) rp_params_balance(&p, balance);
-    sim_terrain T = { tseed };
+    sim_terrain T = { tseed, old_road, bumps };
 
     image base = img_new(MAP, MAP);
     draw_base(&base, &T);
@@ -153,6 +165,30 @@ int main(int argc, char** argv) {
         const rp_result* r = rp_route_result(pl);
         printf("%5llu | %9.0f m | %8.0f | %9.0f | %8.1f %% | %8d | %5d | %5.0f | %8.0f m3 | %15.0f m3 | %d\n", (unsigned long long)p.seed, r->length,
                r->cut, r->fill, r->max_grade * 100, r->samples, ticks, r->cost, r->missing, r->missing_back, r->tries);
+
+        {   /* what the result really asks for, measured on the terrain across the whole width */
+            double on = 0, cut = 0, fill = 0, deep = 0, ch = 0;
+            for (int i = 0; i < r->stake_count; i++) { double at; on += sim_road_off(r->stakes[i].x, r->stakes[i].z, &at) < 3; }
+            for (int i = 0, k = 0; i + 1 < r->path_count; i++) {      /* every 25 cm along, 16 places across */
+                rp_vec2 u = r->path[i], v = r->path[i + 1];
+                double l = hypot(v.x - u.x, v.z - u.z);
+                int m = (int)(l / 0.25) + 1;
+                for (int j = 0; j < m && l > 1e-9; j++) {
+                    double t = (j + 0.5) / m, s = ch + l * t, nx = -(v.z - u.z) / l, nz = (v.x - u.x) / l;
+                    while (k + 2 < r->stake_count && r->stakes[k + 1].station < s) k++;
+                    const rp_stake *q = &r->stakes[k], *w = q + 1;
+                    double g = q->grade + (w->grade - q->grade) * (s - q->station) / (w->station - q->station);
+                    for (int c = 0; c < 16; c++) {
+                        double o = ((c + 0.5) / 16 - 0.5) * p.road_width, d = sim_height(&T, u.x + (v.x - u.x) * t + nx * o, u.z + (v.z - u.z) * t + nz * o) - g;
+                        double vol = d * l / m * p.road_width / 16;
+                        if (vol > 0) cut += vol; else fill -= vol;
+                        if (fabs(o) < 0.2 && fabs(d) > deep) deep = fabs(d);
+                    }
+                }
+                ch += l;
+            }
+            printf("      | medido na largura toda: corte %.0f m3, aterro %.0f m3 | na estrada antiga: %.0f %% das estacas | mais fundo no eixo %.2f m\n", cut, fill, 100 * on / r->stake_count, deep);
+        }
 
         char path[512];
         /* plan */

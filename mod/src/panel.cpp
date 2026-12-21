@@ -31,8 +31,11 @@ static void Result() {
     if (!g_snap.done) return;
     ui::Text("Estrada de %.0f m, subida de ate %.1f %%. Cortar %.0f m3, aterrar %.0f m3.",
              g_snap.length, g_snap.max_grade * 100, g_snap.cut, g_snap.fill);
-    if (g_snap.cut_at >= 0 && g_snap.deep_cut >= 0.05) ui::Text("Corte mais fundo: %.2f m, na estaca E%d.", g_snap.deep_cut, g_snap.cut_at);
-    if (g_snap.fill_at >= 0 && g_snap.deep_fill >= 0.05) ui::Text("Aterro mais alto: %.2f m, na estaca E%d.", g_snap.deep_fill, g_snap.fill_at);
+    if (g_snap.edge < 0) ui::Text("Atencao: parte da pista fica fora do mapa, perto de uma marca. Afaste a marca da borda.");
+    else if (g_snap.edge < g_params.edge_margin - 0.1) ui::Text("A pista chega a %.1f m da borda do mapa, por causa de uma marca.", g_snap.edge);
+    if (g_snap.side >= 1) ui::Text("Desse volume, %.0f m3 sao para nivelar a pista de lado a lado.", g_snap.side);
+    if (g_snap.cut_at >= 0 && g_snap.deep_cut >= 0.05) ui::Text("Corte mais fundo: %.2f m, perto da estaca E%d.", g_snap.deep_cut, g_snap.cut_at);
+    if (g_snap.fill_at >= 0 && g_snap.deep_fill >= 0.05) ui::Text("Aterro mais alto: %.2f m, perto da estaca E%d.", g_snap.deep_fill, g_snap.fill_at);
     if (g_snap.missing <= ENOUGH) ui::Text("Do inicio ao fim, a terra cortada atras da para o aterro da frente.");
     else {
         ui::Text("Faltam %.0f m3 de terra perto da estaca E%d: a que vem de tras nao chega la.", g_snap.missing, g_snap.short_at);
@@ -181,6 +184,8 @@ static void StepAdjust() {
     double was = q.grade_max;
     if (Measure("##gm", "Subida maxima (%)", &q.grade_max, 0.01, 2, 30, "%.1f")) q.grade_ideal *= q.grade_max / was;
     paper::Note(Format("%.0f %% sobe %.1f m a cada 10 m. Menos subida pede mais terra ou mais volta.", q.grade_max * 100, q.grade_max * 10));
+    Measure("##em", "Distancia da borda do mapa (m)", &q.edge_margin, 1, 0, 50, "%.0f");
+    paper::Note("Contada do lado da pista: a largura inteira fica dentro do mapa.");
     bool limit = q.depth_max > 0;
     if (ImGui::Checkbox("Evitar cortes fundos", &limit)) { q.depth_max = limit ? 0.5 : 0; g_rev++; }
     if (limit) {
@@ -227,6 +232,17 @@ static void StepAdjust() {
     float from = (float)(100 * q.grade_ideal / q.grade_max);
     if (ui::Slider("##gi", "Subida sem custo (% da maxima)", &from, 10, 100, "%.0f")) { q.grade_ideal = q.grade_max * from / 100; g_rev++; }
     Measure("##gr", "Quanto evitar subidas fortes", &q.w_grade, 1, 0, 20, "%.1f");
+    Measure("##pn", "Pontos medidos em volta de cada lugar", &q.patch_points, 1, 0, 128, "%.0f");
+    if (q.patch_points >= 1) {
+        paper::Note("Mostram se o chao ja e plano, como numa estrada pronta. Mais pontos: mais preciso e mais lento.");
+        static const char* const reach[] = { "Borda da estrada", "Proximo ponto" };
+        static const double far_[] = { 0, 1 };
+        Choice("Ate onde medir", reach, far_, &q.patch_reach);
+        Measure("##ps", "Espalhamento (% do limite)", &q.patch_spread, 0.01, 10, 200, "%.0f");
+        Measure("##st", "Lugares testados por celula", &q.spot_tries, 1, 1, 16, "%.0f");
+    } else paper::Note("0: so a altura do ponto. A inclinacao de lado nao entra na conta.");
+    Measure("##cs", "Ler o chao no caminho a cada (m)", &q.check_step, 1, 0.25f, 5, "%.2f");
+    paper::Note("Acha morrinhos e buracos entre os pontos da busca. A estrada pronta e sempre lida a cada 25 cm.");
     ui::Text("Semente (o mesmo numero repete o mesmo caminho)");
     ImGui::SetNextItemWidth(ui::Avail());
     if (ImGui::InputScalar("##seed", ImGuiDataType_U64, &g_seed)) g_rev++;

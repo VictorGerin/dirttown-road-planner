@@ -56,7 +56,9 @@ Com `Alt` apertado, `F7` não fecha o painel: solte antes ou clique no X.
 - **Comecar pelo outro lado:** aparece quando construir do fim para o início deixa faltar menos da metade. Troca as
   pontas e planeja de novo; **Desfazer** volta.
 - **Tentar outro caminho:** calcula de novo com outra semente.
-- **Avancado:** cálculo rápido ou detalhado, distância entre estacas, ajustes finos e semente.
+- **Distancia da borda do mapa:** quantos metros sobram entre o lado da pista e o fim do mapa (0 a 50).
+- **Avancado:** cálculo rápido ou detalhado, distância entre estacas, ajustes finos, semente e a medição em volta de cada
+  lugar (0 a 128 pontos, até a borda da estrada ou até o próximo ponto, espalhamento e lugares testados por célula).
 - Se você mudar algo depois do cálculo, o painel avisa que é preciso planejar de novo.
 
 ## 3 Construir

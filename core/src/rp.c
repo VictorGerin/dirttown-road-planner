@@ -37,15 +37,30 @@ typedef struct { double x, z, h, level; } sample; /* layout shared with rp_sampl
 
 typedef struct { int64_t key; int id; } hslot;
 
+/* the ground around a sample: slope along x and z, mean distance to that plane; its probes until it is fitted */
+typedef struct { float gx, gz, rough; int first, n; } patch;
+typedef struct { int of; float dx, dz; double h; } probe;   /* of: its sample; h: NAN until supplied */
+#define PROBE_BIT (1 << 23)                              /* a request id: probe or sample, 8M of each */
+
+/* a step of a path read along its way: between samples u < v. n > 0: its probes, waiting; extra: m2 of earthwork a metre
+ * of road width takes to drive over what is there */
+typedef struct { int u, v, first, n; double extra; } link;
+
+/* what a step from a node costs whatever the road's height: worked out once per level, a search runs many times */
+typedef struct { float len, fixed, own, between, su, sv, soil; int to; } step;   /* to: -1 no step, -2 not worked out yet */
+
 struct rp_planner {
     rp_params p;
     rp_vec2 a, b;
     rp_status st;
     char text[160];
-    uint64_t rng;
+    uint64_t rng, prng;                /* prng: the probes only, so that they do not change the samples' places */
 
     /* samples */
     sample* s; double* soil; unsigned char* have; int ns, scap, soilcap, havecap;
+    patch* pt; int ptcap;              /* one a sample */
+    probe* pb; int npb, pbcap, pbase;  /* the open level's probes; ids go on from level to level (pbase) */
+    int asked;
     int pending;                       /* asked, not yet supplied */
     int* open; int nopen, opencap, rr; /* open request ids (may hold supplied ones; skipped) */
 
@@ -60,12 +75,18 @@ struct rp_planner {
     double ox, oz; int gw, gh;
     int* grid_node;                    /* gw*gh, active node index or -1 */
     int* node_sample; int* node_cell; int nnodes;
+    int* node_try; int tries;          /* tries sample ids a node: the flattest becomes its sample */
     int start_node, goal_node;
 
     /* path of the last level searched */
     rp_vec2* path; double* path_relief; int npath;
     /* accepted path the corridor is built around, and its cost */
     rp_vec2* cpath; double* crelief; int ncpath;
+    int* path_s; double* path_guess;   /* the searched path: its samples; what each step was charged unread, -1 = it was read */
+    link* lk; int nlk, lkcap; int* lkh; int lkhcap;
+    step* steps; int* path_st;         /* 16 a node; the searched path's states */
+    int checking, rounds; double cand;
+    rp_vec2* bpath; double* brelief; int nbpath; double bcost;   /* the best path read so far in this level */
     double prev_cost;
     double corr_mult; int reexpanded;
 
@@ -125,6 +146,205 @@ static void hash_put(rp_planner* pl, int id) {
     }
 }
 
+static int ask(rp_planner* pl, int id) {
+    int* op = (int*)grow(pl->open, &pl->opencap, pl->nopen + 1, sizeof(int));
+    if (!op) return 0;
+    pl->open = op; pl->open[pl->nopen++] = id;
+    pl->pending++; pl->asked++;
+    return 1;
+}
+
+/* ------------------------------------------------------------------ the ground around a point */
+static double patch_limit(const rp_planner* pl) {
+    double edge = 0.5 * pl->p.road_width;
+    return pl->p.patch_reach > 0 && !pl->phase ? fmax(edge, 0.5 * pl->cell) : edge;
+}
+
+/* ------------------------------------------------------------------ the map's edge */
+/* metres a road centred there is too close to the edge (or past it); 0 = fine */
+static double edge_over(const rp_params* p, double x, double z) {
+    if (!p->has_area) return 0;
+    double in = 0.5 * p->road_width + fmax(p->edge_margin, 0);
+    double dx = fmax(fmax(p->area_x0 + in - x, x - (p->area_x1 - in)), 0), dz = fmax(fmax(p->area_z0 + in - z, z - (p->area_z1 - in)), 0);
+    return hypot(dx, dz);
+}
+
+/* moves a point of the cell at (cx, cz) off the edge strip, inside its cell; 0 = no road through this cell. Both what is
+ * left of the map and the points no further out than a mark are convex: lines between the points stay in, too */
+static int off_edge(const rp_planner* pl, double cx, double cz, double* x, double* z) {
+    const rp_params* p = &pl->p;
+    double over = edge_over(p, *x, *z);
+    if (over <= 0) return 1;
+    double in = 0.5 * p->road_width + fmax(p->edge_margin, 0), half = 0.5 * pl->cell;
+    double nx = fmin(fmax(*x, p->area_x0 + in), p->area_x1 - in), nz = fmin(fmax(*z, p->area_z0 + in), p->area_z1 - in);
+    if (fabs(nx - cx) <= half && fabs(nz - cz) <= half && edge_over(p, nx, nz) <= 0) { *x = nx; *z = nz; return 1; }
+    const rp_vec2 mark[2] = { pl->a, pl->b };
+    for (int i = 0; i < 2; i++) {                             /* the way in from a mark in the strip */
+        double out = edge_over(p, mark[i].x, mark[i].z);
+        if (over <= out && hypot(*x - mark[i].x, *z - mark[i].z) <= 1.5 * out + 3 * pl->cell) return 1;
+    }
+    return 0;
+}
+
+/* asks for heights around sample id: x and z each from a normal distribution, drawn again outside the limit */
+static int add_probes(rp_planner* pl, int id) {
+    int n = (int)(pl->p.patch_points + 0.5);
+    if (n <= 0) return 1;
+    n = n < 3 ? 3 : n > 256 ? 256 : n;
+    if (pl->pbase + pl->npb + n >= PROBE_BIT) return 1;   /* out of ids: this point goes by its height alone */
+    probe* pb = (probe*)grow(pl->pb, &pl->pbcap, pl->npb + n, sizeof(probe));
+    if (!pb) return 0;
+    pl->pb = pb;
+    double lim = patch_limit(pl), sd = lim * fmin(fmax(pl->p.patch_spread, 0.05), 5.0);
+    pl->pt[id].first = pl->npb; pl->pt[id].n = n;
+    for (int i = 0; i < n; i++) {
+        double dx, dz;
+        do {                                              /* Box-Muller: two independent normals */
+            double r = sd * sqrt(-2 * log(1 - rng_unit(&pl->prng))), a = 2 * M_PI * rng_unit(&pl->prng);
+            dx = r * cos(a); dz = r * sin(a);
+        } while (dx * dx + dz * dz > lim * lim);
+        if (pl->p.has_area) {                             /* past the map's edge there is no ground to read */
+            double x = pl->s[id].x, z = pl->s[id].z;
+            if (x >= pl->p.area_x0 && x < pl->p.area_x1) dx = fmin(fmax(dx, pl->p.area_x0 - x), pl->p.area_x1 - 0.01 - x);
+            if (z >= pl->p.area_z0 && z < pl->p.area_z1) dz = fmin(fmax(dz, pl->p.area_z0 - z), pl->p.area_z1 - 0.01 - z);
+        }
+        probe* q = &pl->pb[pl->npb];
+        q->of = id; q->dx = (float)dx; q->dz = (float)dz; q->h = NAN;
+        if (!ask(pl, PROBE_BIT | (pl->pbase + pl->npb))) return 0;
+        pl->npb++;
+    }
+    return 1;
+}
+
+/* every height is in: a plane through each new point's probes (least squares, the point itself among them) */
+static void fit_patches(rp_planner* pl) {
+    for (int id = 0; pl->npb && id < pl->ns; id++) {
+        patch* t = &pl->pt[id];
+        if (!t->n) continue;
+        const probe* q = pl->pb + t->first;
+        double h0 = pl->s[id].h, m = t->n + 1, sx = 0, sz = 0, sh = 0, xx = 0, zz = 0, xz = 0, xh = 0, zh = 0;
+        for (int i = 0; i < t->n; i++) { sx += q[i].dx; sz += q[i].dz; sh += q[i].h - h0; }
+        sx /= m; sz /= m; sh /= m;
+        for (int i = -1; i < t->n; i++) {
+            double x = (i < 0 ? 0 : q[i].dx) - sx, z = (i < 0 ? 0 : q[i].dz) - sz, h = (i < 0 ? 0 : q[i].h - h0) - sh;
+            xx += x * x; zz += z * z; xz += x * z; xh += x * h; zh += z * h;
+        }
+        double keep = 1e-3 * (xx + zz) + 1e-9;            /* points almost in line say little across it */
+        xx += keep; zz += keep;
+        double det = xx * zz - xz * xz, gx = (xh * zz - zh * xz) / det, gz = (zh * xx - xh * xz) / det, off = fabs(sh - gx * sx - gz * sz);
+        for (int i = 0; i < t->n; i++) off += fabs(q[i].h - h0 - sh - gx * (q[i].dx - sx) - gz * (q[i].dz - sz));
+        t->gx = (float)gx; t->gz = (float)gz; t->rough = (float)(off / m);
+        t->n = 0;
+    }
+    pl->pbase += pl->npb; pl->npb = 0;
+}
+
+/* slope of the ground across a road that runs along (dx, dz) */
+static double side_slope(const patch* t, double dx, double dz) {
+    double l = hypot(dx, dz);
+    return l > 1e-9 ? fabs(t->gx * dz - t->gz * dx) / l : 0;
+}
+
+/* m2 of cut + fill, on top of width * |d|, to make a road flat across its width on ground with that slope: the
+ * uphill side is cut and the downhill side filled. d: the road's middle off the ground */
+static double side_area(double slope, double width, double d) {
+    double half = 0.5 * width - (slope > 1e-9 ? fabs(d) / slope : 0);
+    return slope > 1e-9 && half > 0 ? slope * half * half : 0;
+}
+
+/* ------------------------------------------------------------------ the ground between two points */
+static unsigned link_slot(const rp_planner* pl, int u, int v) {
+    unsigned i = (unsigned)((((uint64_t)u << 32 | (unsigned)v) * 11400714819323198485ull) >> 40) & (pl->lkhcap - 1);
+    while (pl->lkh[i] >= 0 && (pl->lk[pl->lkh[i]].u != u || pl->lk[pl->lkh[i]].v != v)) i = (i + 1) & (pl->lkhcap - 1);
+    return i;
+}
+static const link* find_link(const rp_planner* pl, int u, int v) {
+    if (!pl->nlk) return NULL;
+    int k = pl->lkh[u < v ? link_slot(pl, u, v) : link_slot(pl, v, u)];
+    return k < 0 ? NULL : &pl->lk[k];
+}
+static void clear_links(rp_planner* pl) {
+    pl->nlk = pl->checking = pl->rounds = 0; pl->bcost = DBL_MAX;
+    for (int i = 0; i < pl->lkhcap; i++) pl->lkh[i] = -1;
+}
+
+/* asks for n heights between two places, from (x, z) on: one at random in each nth, so that no regular bumps hide */
+static int add_line(rp_planner* pl, int of, double x, double z, double tx, double tz, int n) {
+    if (pl->pbase + pl->npb + n >= PROBE_BIT) return 0;
+    probe* pb = (probe*)grow(pl->pb, &pl->pbcap, pl->npb + n, sizeof(probe));
+    if (!pb) return 0;
+    pl->pb = pb;
+    for (int k = 0; k < n; k++) {
+        double t = (k + 0.2 + 0.6 * rng_unit(&pl->prng)) / n;
+        probe* q = &pl->pb[pl->npb];
+        q->of = of; q->h = NAN;
+        q->dx = (float)(x + (tx - x) * t - pl->s[of].x); q->dz = (float)(z + (tz - z) * t - pl->s[of].z);
+        if (!ask(pl, PROBE_BIT | (pl->pbase + pl->npb))) return 0;
+        pl->npb++;
+    }
+    return 1;
+}
+
+/* asks for the ground along the steps of the path not read yet; returns how many steps */
+static int read_path(rp_planner* pl) {
+    int fresh = 0;
+    for (int i = 0; i + 1 < pl->npath; i++) {
+        int u = pl->path_s[i], v = pl->path_s[i + 1];
+        if (u > v) { int t = u; u = v; v = t; }
+        if (u == v || find_link(pl, u, v)) continue;
+        if ((pl->nlk + 1) * 2 > pl->lkhcap) {
+            int nc = pl->lkhcap ? 2 * pl->lkhcap : 1024;
+            int* h = (int*)malloc(sizeof(int) * (size_t)nc);
+            if (!h) return fresh;
+            free(pl->lkh); pl->lkh = h; pl->lkhcap = nc;
+            for (int k = 0; k < nc; k++) h[k] = -1;
+            for (int k = 0; k < pl->nlk; k++) h[link_slot(pl, pl->lk[k].u, pl->lk[k].v)] = k;
+        }
+        link* lk = (link*)grow(pl->lk, &pl->lkcap, pl->nlk + 1, sizeof(link));
+        if (!lk) return fresh;
+        pl->lk = lk;
+        const sample *a = &pl->s[u], *b = &pl->s[v];
+        int n = (int)fmin(fmax(hypot(b->x - a->x, b->z - a->z) / pl->p.check_step + 0.5, 1), 300);
+        link l = { u, v, pl->npb, n, 0 };
+        if (!add_line(pl, u, a->x, a->z, b->x, b->z, n)) return fresh;
+        pl->lkh[link_slot(pl, u, v)] = pl->nlk;
+        pl->lk[pl->nlk++] = l;
+        fresh++;
+    }
+    return fresh;
+}
+
+static double depth_cost(double d, double limit);
+static int fit_grade(const double* t, int n, double max_rise, const double* gap, double step, double limit, double tol, const double* w,
+                     const double* lin, const double* fix, double* grade);
+
+/* the heights along the steps are in: the least earthwork that makes each passable. A road follows the ground up to the
+ * max grade, so a smooth hill costs nothing here; a step steeper than that from end to end is paid in edge_cost */
+static void weigh_links(rp_planner* pl) {
+    for (int k = 0; k < pl->nlk; k++) {
+        link* l = &pl->lk[k];
+        if (!l->n) continue;
+        const sample *a = &pl->s[l->u], *b = &pl->s[l->v];
+        double len = hypot(b->x - a->x, b->z - a->z), rise = b->h - a->h, most = pl->p.grade_max * len;
+        double tilt = rise > most ? rise - most : rise < -most ? rise + most : 0;
+        double at[302], t[302], gap[302], w[302], g[302];
+        int n = l->n + 2;
+        for (int i = 0; i < n; i++) {
+            const probe* q = i && i + 1 < n ? &pl->pb[l->first + i - 1] : NULL;
+            at[i] = q ? hypot(q->dx, q->dz) : i ? len : 0;
+            t[i] = (q ? q->h : i ? b->h : a->h) - tilt * at[i] / len;
+        }
+        for (int i = 0; i < n; i++) {
+            gap[i] = i + 1 < n ? at[i + 1] - at[i] : 0;
+            w[i] = 0.5 * (gap[i] + (i ? at[i] - at[i - 1] : 0));
+        }
+        double step = fmin(pl->p.grade_step > 0 ? pl->p.grade_step : 0.05, 0.1 * pl->p.grade_max * len / (n - 1));
+        if (fit_grade(t, n, pl->p.grade_max, gap, step, pl->p.depth_max, 0, w, NULL, NULL, g))
+            for (int i = 0; i < n; i++) l->extra += w[i] * depth_cost(g[i] - t[i], pl->p.depth_max);
+        l->n = 0;
+    }
+}
+
 /* a sample at (x, z): reuse one within reuse metres, else a new open request */
 static int sample_at(rp_planner* pl, double x, double z, double reuse) {
     if (reuse > 0) {
@@ -142,13 +362,15 @@ static int sample_at(rp_planner* pl, double x, double z, double reuse) {
     unsigned char* hv = (unsigned char*)grow(pl->have, &c2, n, 1);
     if (!hv) return -1;
     pl->have = hv; pl->havecap = c2;
+    patch* pt = (patch*)grow(pl->pt, &pl->ptcap, n, sizeof(patch));
+    if (!pt) return -1;
+    pl->pt = pt;
+    if (n >= PROBE_BIT) return -1;
     int id = pl->ns++;
     pl->s[id].x = x; pl->s[id].z = z; pl->s[id].h = 0; pl->s[id].level = pl->phase ? -1 : pl->level;
     pl->soil[id] = 1.0; pl->have[id] = 0;
-    int* op = (int*)grow(pl->open, &pl->opencap, pl->nopen + 1, sizeof(int));
-    if (!op) return -1;
-    pl->open = op; pl->open[pl->nopen++] = id;
-    pl->pending++;
+    memset(&pl->pt[id], 0, sizeof(patch));
+    if (!ask(pl, id) || !add_probes(pl, id)) return -1;
     hash_put(pl, id);
     return id;
 }
@@ -175,6 +397,14 @@ void rp_params_default(rp_params* p) {
     p->stop_rel = 0.0;   /* off: always refine down to cell_fine */
     p->reexpand = 0.25;
     p->max_reexpand = 4;
+    p->patch_points = 16;
+    p->patch_reach = 0;
+    p->patch_spread = 0.5;
+    p->spot_tries = 4;
+    p->edge_margin = 5;
+    p->check_step = 1;
+    p->ground_step = 0.25;
+    p->check_rounds = 10;
     p->station_spacing = 20.0;
     p->grade_step = 0.05;
     p->fix_tol = 0.1;
@@ -193,6 +423,8 @@ static void free_level(rp_planner* pl) {
     free(pl->grid_node); pl->grid_node = NULL;
     free(pl->node_sample); pl->node_sample = NULL;
     free(pl->node_cell); pl->node_cell = NULL;
+    free(pl->node_try); pl->node_try = NULL;
+    free(pl->steps); pl->steps = NULL;
     pl->nnodes = 0;
 }
 
@@ -211,6 +443,7 @@ static void set_text(rp_planner* pl) {
 /* corridor test radius for a grid cell centre: is it close to the previous path? */
 static void build_level(rp_planner* pl) {
     free_level(pl);
+    clear_links(pl);
     double cell = pl->cell;
     double phx = rng_unit(&pl->rng) * cell, phz = rng_unit(&pl->rng) * cell; /* random grid phase */
     pl->ox = pl->bx0 - phx;
@@ -261,10 +494,14 @@ static void build_level(rp_planner* pl) {
     for (size_t i = 0; i < ncell; i++) count += active[i];
     pl->node_sample = (int*)malloc(sizeof(int) * (size_t)count);
     pl->node_cell = (int*)malloc(sizeof(int) * (size_t)count);
-    if (!pl->node_sample || !pl->node_cell) { free(active); pl->st = RP_FAILED; snprintf(pl->text, sizeof pl->text, "sem memoria"); return; }
+    /* a cell much wider than the road: a road in it is easily missed by one point */
+    pl->tries = pl->p.patch_points > 0 && cell > 2 * pl->p.road_width ? (int)fmin(fmax(pl->p.spot_tries, 1), 64) : 1;
+    pl->node_try = (int*)malloc(sizeof(int) * (size_t)count * (size_t)pl->tries);
+    if (!pl->node_sample || !pl->node_cell || !pl->node_try) { free(active); pl->st = RP_FAILED; snprintf(pl->text, sizeof pl->text, "sem memoria"); return; }
 
     double j = pl->p.jitter;
     double reuse = cell * 0.25; /* an older sample this close stands in for the new one */
+    if (pl->p.patch_points > 0 && pl->p.patch_reach > 0) reuse = 0.01;   /* it looked further around */
     pl->nnodes = 0;
     pl->start_node = pl->goal_node = -1;
     for (int gz = 0; gz < pl->gh; gz++)
@@ -279,15 +516,40 @@ static void build_level(rp_planner* pl) {
                 x = pl->ox + (gx + 0.5 + j * (rng_unit(&pl->rng) - 0.5)) * cell;
                 z = pl->oz + (gz + 0.5 + j * (rng_unit(&pl->rng) - 0.5)) * cell;
             }
+            double ccx = pl->ox + (gx + 0.5) * cell, ccz = pl->oz + (gz + 0.5) * cell;
+            if (c != scell && c != ecell && !off_edge(pl, ccx, ccz, &x, &z)) continue;
             int sid = sample_at(pl, x, z, (c == scell || c == ecell) ? 0.01 : reuse);
             if (sid < 0) { free(active); pl->st = RP_FAILED; snprintf(pl->text, sizeof pl->text, "sem memoria"); return; }
             pl->node_sample[n] = sid;
+            for (int k = 0; k < pl->tries; k++) {
+                int other = sid;
+                if (k && c != scell && c != ecell) {
+                    double ox = pl->ox + (gx + 0.5 + j * (rng_unit(&pl->prng) - 0.5)) * cell;
+                    double oz = pl->oz + (gz + 0.5 + j * (rng_unit(&pl->prng) - 0.5)) * cell;
+                    if (off_edge(pl, ccx, ccz, &ox, &oz)) other = sample_at(pl, ox, oz, reuse);
+                    if (other < 0) { free(active); pl->st = RP_FAILED; snprintf(pl->text, sizeof pl->text, "sem memoria"); return; }
+                }
+                pl->node_try[(size_t)n * pl->tries + k] = other;
+            }
             pl->node_cell[n] = (int)c;
             pl->grid_node[c] = n;
             pl->nnodes++;
         }
     free(active);
     pl->st = pl->pending ? RP_SAMPLING : RP_READY;
+}
+
+/* the heights are in: each node goes to the flattest of the places tried in its cell */
+static void choose_spots(rp_planner* pl) {
+    for (int n = 0; pl->tries > 1 && n < pl->nnodes; n++) {
+        double best = DBL_MAX;
+        for (int k = 0; k < pl->tries; k++) {
+            int id = pl->node_try[(size_t)n * pl->tries + k];
+            const patch* t = &pl->pt[id];
+            double work = pl->soil[id] * (side_area(hypot(t->gx, t->gz), pl->p.road_width, 0) / pl->p.road_width + t->rough);
+            if (work < best - 1e-3) { best = work; pl->node_sample[n] = id; }
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ A* */
@@ -359,7 +621,6 @@ static double guide_adjust(const rp_planner* pl, double c, double mx, double mz,
     return c;
 }
 
-/* cost of one step u -> v, arriving with direction d, after direction pd (-1: none) */
 static double depth_cost(double d, double limit);
 
 /* earthwork, per metre of road width, to bring a road `m` metres off the height it must reach back to it at the max
@@ -369,11 +630,10 @@ static double wedge(const rp_params* p, double m) {
     return 0.5 * m * (m / p->grade_max) * (p->depth_max > 0 ? 1 + m / p->depth_max : 1);
 }
 
-/* cost of one step u -> v. The road's own height is carried along the path: it follows the ground but climbs or drops
+/* cost of one step u -> v, without the turn and the road's height (run_astar). The road's own height is carried along the path: it follows the ground but climbs or drops
  * no more than grade_max, so a long climb steeper than that leaves the road further and further from the ground and
- * the cut or fill grows, as it would on the real road (ru, rv: the road at u and at v) */
-static double edge_cost(const rp_planner* pl, const sample* su, const sample* sv, double soil_u, double soil_v,
-                        int d, int pd, double ru, double rv, double* out_len) {
+ * the cut or fill grows, as it would on the real road */
+static double edge_cost(const rp_planner* pl, const sample* su, const sample* sv, double soil_u, double soil_v, double* own) {
     const rp_params* p = &pl->p;
     double dx = sv->x - su->x, dz = sv->z - su->z;
     double len = sqrt(dx * dx + dz * dz);
@@ -393,12 +653,7 @@ static double edge_cost(const rp_planner* pl, const sample* su, const sample* sv
         double ramp = fmax(len, excess / p->grade_max);
         c += p->w_earth * soil * 0.5 * excess * ramp;
     }
-    {                                                     /* the road already off the ground, from earlier steps */
-        double du = fabs(ru - su->h), dv = fabs(rv - sv->h);
-        double off = 0.5 * (depth_cost(du, p->depth_max) + depth_cost(dv, p->depth_max)) * len;
-        double own = excess > 0 ? 0.5 * excess * len : 0;    /* counted above */
-        if (off > own) c += p->w_earth * soil * (off - own);
-    }
+    *own = excess > 0 ? 0.5 * excess * len : 0;           /* counted here, not again for the road's height */
 
     /* grade discomfort between ideal and max */
     if (s > p->grade_ideal && p->grade_max > p->grade_ideal) {
@@ -406,20 +661,11 @@ static double edge_cost(const rp_planner* pl, const sample* su, const sample* sv
         c += p->w_grade * len * t * t;
     }
 
-    /* curvature: change of direction, in units of 45 degrees, squared, times one cell */
-    if (pd >= 0) {
-        double a = fabs(dir_angle(d) - dir_angle(pd));
-        if (a > M_PI) a = 2 * M_PI - a;
-        double q = a / (M_PI / 4);
-        c += p->w_curve * pl->cell * q * q;
-    }
-
     /* bad ground (rock, mud): extra per metre */
     if (soil > 1.0) c += p->w_soil * len * (soil - 1.0);
 
     if (pl->ng) c = guide_adjust(pl, c, 0.5 * (su->x + sv->x), 0.5 * (su->z + sv->z), len);
 
-    if (out_len) *out_len = len;
     return c;
 }
 
@@ -456,7 +702,49 @@ static double crossing_cost(const rp_planner* pl, int gx, int gz, int d, const s
     return 0.5 * pl->p.w_earth * 0.5 * worst * ramp;
 }
 
+/* what lies between the two ends of a step: as read, or guessed from the ground around them */
+static double between_cost(const rp_planner* pl, int gx, int gz, int d, int u, int v, double len, int* was_read) {
+    double soil = 0.5 * (pl->soil[u] + pl->soil[v]);
+    const link* l = find_link(pl, u, v);
+    if (was_read) *was_read = l != NULL;
+    if (l) return pl->p.w_earth * soil * l->extra;
+    return crossing_cost(pl, gx, gz, d, &pl->s[u], &pl->s[v]) + pl->p.w_earth * soil * 0.5 * (pl->pt[u].rough + pl->pt[v].rough) * len;
+}
+
+static void work_out(rp_planner* pl, int node, int d) {
+    step* t = &pl->steps[node * NDIR + d];
+    int cell = pl->node_cell[node], gx = cell % pl->gw, gz = cell / pl->gw, nx = gx + DX[d], nz = gz + DZ[d];
+    t->to = -1;
+    if (nx < 0 || nz < 0 || nx >= pl->gw || nz >= pl->gh) return;
+    int v = pl->grid_node[(size_t)nz * pl->gw + nx];
+    if (v < 0) return;
+    int a = pl->node_sample[node], b = pl->node_sample[v];
+    const sample *su = &pl->s[a], *sv = &pl->s[b];
+    if (pl->ng && v != pl->goal_node &&
+        (forbidden_at(pl, sv->x, sv->z) || forbidden_at(pl, 0.5 * (su->x + sv->x), 0.5 * (su->z + sv->z)))) return;
+    double dx = sv->x - su->x, dz = sv->z - su->z, len = sqrt(dx * dx + dz * dz), own;
+    double c = edge_cost(pl, su, sv, pl->soil[a], pl->soil[b], &own);
+    if (pl->p.has_area && fmax(edge_over(&pl->p, su->x, su->z), edge_over(&pl->p, sv->x, sv->z)) > 0)
+        c += 4 * (pl->p.w_dist + pl->p.w_earth) * len;     /* out of the edge strip by the short way */
+    t->to = v; t->len = (float)len; t->fixed = (float)c; t->own = (float)own;
+    t->between = (float)between_cost(pl, gx, gz, d, a, b, len, NULL);
+    t->su = (float)side_slope(&pl->pt[a], dx, dz); t->sv = (float)side_slope(&pl->pt[b], dx, dz);
+    t->soil = (float)(0.5 * (pl->soil[a] + pl->soil[b]));
+}
+
 static int run_astar(rp_planner* pl, double* out_cost) {
+    if (!pl->steps) {
+        pl->steps = (step*)malloc(sizeof(step) * (size_t)pl->nnodes * NDIR);
+        if (!pl->steps) return 0;
+        for (int i = 0; i < pl->nnodes * NDIR; i++) pl->steps[i].to = -2;
+    }
+    double turn[NDIR + 1][NDIR];                          /* change of direction, in units of 45 degrees, squared, times one cell */
+    for (int i = 0; i <= NDIR; i++) for (int d = 0; d < NDIR; d++) {
+        double a = i < NDIR ? fabs(dir_angle(d) - dir_angle(i)) : 0;
+        if (a > M_PI) a = 2 * M_PI - a;
+        a /= M_PI / 4;
+        turn[i][d] = pl->p.w_curve * pl->cell * a * a;
+    }
     int nst = pl->nnodes * (NDIR + 1);
     double* g = (double*)malloc(sizeof(double) * (size_t)nst);
     int* parent = (int*)malloc(sizeof(int) * (size_t)nst);
@@ -464,21 +752,22 @@ static int run_astar(rp_planner* pl, double* out_cost) {
     double* road = (double*)malloc(sizeof(double) * (size_t)nst);
     heap h = { 0 };
     int found = -1;
-    if (!g || !parent || !closed || !road) goto out;
+    double* far_ = (double*)malloc(sizeof(double) * (size_t)pl->nnodes);   /* straight to the goal */
+    if (!g || !parent || !closed || !road || !far_) goto out;
     for (int i = 0; i < nst; i++) { g[i] = DBL_MAX; parent[i] = -1; }
 
     const sample* goal = &pl->s[pl->node_sample[pl->goal_node]];
+    for (int i = 0; i < pl->nnodes; i++) { const sample* q = &pl->s[pl->node_sample[i]]; far_[i] = hypot(goal->x - q->x, goal->z - q->z); }
     int s0 = pl->start_node * (NDIR + 1) + NDIR;
     g[s0] = 0;
     /* the height the road must reach at the goal: a state too far above or below it for the distance left, at the
        max grade, pays the earthwork it will need at least (the search sees early that the end is out of reach) */
     double target = pl->p.fix_end ? pl->p.h_end : goal->h;
-    #define HEUR(sm, rh) (pl->hscale * hypot(goal->x - (sm)->x, goal->z - (sm)->z) + \
-        pl->p.w_earth * wedge(&pl->p, fabs((rh) - target) - pl->p.grade_max * hypot(goal->x - (sm)->x, goal->z - (sm)->z)))
+    #define HEUR(node, rh) (pl->hscale * far_[node] + pl->p.w_earth * wedge(&pl->p, fabs((rh) - target) - pl->p.grade_max * far_[node]))
     {
         const sample* st = &pl->s[pl->node_sample[pl->start_node]];
         road[s0] = pl->p.fix_start ? pl->p.h_start : st->h;
-        heap_push(&h, HEUR(st, road[s0]), s0);
+        heap_push(&h, HEUR(pl->start_node, road[s0]), s0);
     }
     /* tiny random tie-break so equal-cost alternatives differ by seed */
     uint64_t tie = pl->rng ^ 0xA5A5A5A5ull;
@@ -491,31 +780,26 @@ static int run_astar(rp_planner* pl, double* out_cost) {
         int node = st / (NDIR + 1), pd = st % (NDIR + 1);
         if (pd == NDIR) pd = -1;
         if (node == pl->goal_node) { found = st; break; }
-        int cell = pl->node_cell[node];
-        int gx = cell % pl->gw, gz = cell / pl->gw;
-        const sample* su = &pl->s[pl->node_sample[node]];
-        double soil_u = pl->soil[pl->node_sample[node]];
+        const double limit = pl->p.depth_max, w = pl->p.road_width, off_u = road[st] - pl->s[pl->node_sample[node]].h, deep_u = depth_cost(off_u, limit);
         for (int d = 0; d < NDIR; d++) {
-            int nx = gx + DX[d], nz = gz + DZ[d];
-            if (nx < 0 || nz < 0 || nx >= pl->gw || nz >= pl->gh) continue;
-            int v = pl->grid_node[(size_t)nz * pl->gw + nx];
-            if (v < 0) continue;
-            int sv_id = pl->node_sample[v];
-            const sample* sv = &pl->s[sv_id];
-            if (pl->ng && v != pl->goal_node &&
-                (forbidden_at(pl, sv->x, sv->z) || forbidden_at(pl, 0.5 * (su->x + sv->x), 0.5 * (su->z + sv->z))))
-                continue;
-            double len = hypot(sv->x - su->x, sv->z - su->z), up = pl->p.grade_max * len;
-            double rv = fmin(fmax(sv->h, road[st] - up), road[st] + up);
-            double c = edge_cost(pl, su, sv, soil_u, pl->soil[sv_id], d, pd, road[st], rv, NULL);
-            c += crossing_cost(pl, gx, gz, d, su, sv);
+            step* t = &pl->steps[node * NDIR + d];
+            if (t->to == -2) work_out(pl, node, d);
+            if (t->to < 0) continue;
+            int v = t->to;
+            if (closed[v * (NDIR + 1) + d]) continue;
+            const double hv = pl->s[pl->node_sample[v]].h, up = pl->p.grade_max * t->len;
+            double rv = fmin(fmax(hv, road[st] - up), road[st] + up);
+            /* the road off the ground, from earlier steps; making it flat across: free on a road that is there already */
+            double off = 0.5 * (deep_u + depth_cost(rv - hv, limit)) * t->len;
+            double c = t->fixed + t->between + turn[pd < 0 ? NDIR : pd][d] + pl->p.w_earth * t->soil *
+                (fmax(off - t->own, 0) + 0.5 * (side_area(t->su, w, off_u) + side_area(t->sv, w, rv - hv)) / w * t->len);
             int ns = v * (NDIR + 1) + d;
             double ng = g[st] + c;
-            if (ng < g[ns] && !closed[ns]) {
+            if (ng < g[ns]) {
                 g[ns] = ng;
                 parent[ns] = st;
                 road[ns] = rv;
-                double hcost = HEUR(sv, rv);
+                double hcost = HEUR(v, rv);
                 double eps = rng_unit(&tie) * 1e-6 * pl->cell;
                 if (!heap_push(&h, ng + hcost + eps, ns)) goto out;
             }
@@ -527,12 +811,21 @@ static int run_astar(rp_planner* pl, double* out_cost) {
         for (int st = found; st >= 0; st = parent[st]) n++;
         rp_vec2* path = (rp_vec2*)malloc(sizeof(rp_vec2) * (size_t)n);
         double* rel = (double*)malloc(sizeof(double) * (size_t)n);
-        if (!path || !rel) { free(path); free(rel); found = -1; goto out; }
+        int* sts = (int*)malloc(sizeof(int) * (size_t)n);
+        int* ids = (int*)malloc(sizeof(int) * (size_t)n);
+        double* guess = (double*)malloc(sizeof(double) * (size_t)n);
+        if (!path || !rel || !ids || !guess || !sts) { free(sts); free(path); free(rel); free(ids); free(guess); found = -1; goto out; }
         int i = n - 1;
         for (int st = found; st >= 0; st = parent[st], i--) {
             int node = st / (NDIR + 1);
             const sample* sm = &pl->s[pl->node_sample[node]];
             path[i].x = sm->x; path[i].z = sm->z;
+            sts[i] = st; ids[i] = pl->node_sample[node]; guess[i] = 0;      /* guess[i]: the step that arrives at i */
+            if (parent[st] >= 0) {
+                int from = parent[st] / (NDIR + 1), fc = pl->node_cell[from], fs = pl->node_sample[from], was_read;
+                double c = between_cost(pl, fc % pl->gw, fc / pl->gw, st % (NDIR + 1), fs, ids[i], hypot(sm->x - pl->s[fs].x, sm->z - pl->s[fs].z), &was_read);
+                guess[i] = was_read ? -1 : c;
+            }
             /* relief: the steepest excess to a neighbour, for widening the next corridor */
             int cell = pl->node_cell[node], gx = cell % pl->gw, gz = cell / pl->gw;
             double r = 0;
@@ -547,13 +840,14 @@ static int run_astar(rp_planner* pl, double* out_cost) {
             }
             rel[i] = r;
         }
-        free(pl->path); free(pl->path_relief);
+        free(pl->path); free(pl->path_relief); free(pl->path_s); free(pl->path_guess); free(pl->path_st);
+        pl->path_st = sts; pl->path_s = ids; pl->path_guess = guess;
         pl->path = path; pl->path_relief = rel; pl->npath = n;
         *out_cost = g[found];
     }
 out:
     #undef HEUR
-    free(g); free(parent); free(closed); free(road); free(h.a);
+    free(g); free(parent); free(closed); free(road); free(far_); free(h.a);
     return found >= 0;
 }
 
@@ -777,7 +1071,74 @@ static void build_stations(rp_planner* pl) {
         pl->st_sample[i] = sample_at(pl, p.x, p.z, 0.05);
         if (pl->st_sample[i] < 0) { pl->st = RP_FAILED; return; }
     }
+    /* the ground between the stakes, along the path; h holds the probe until its height is in */
+    double gap = pl->p.ground_step > 0 ? pl->p.ground_step : sp;
+    int per = (int)fmin(sp / gap + 0.5, 256);
+    per = pl->p.ground_step > 0 ? per < 1 ? 1 : per : 0;
+    pl->res.ground = per ? (rp_ground*)malloc(sizeof(rp_ground) * (size_t)per * (size_t)n) : NULL;
+    seg = 0; seg_start = 0;
+    for (int i = 0; pl->res.ground && i + 1 < pl->nst; i++)
+        for (int k = 0; k < per; k++) {
+            double ch = pl->st_ch[i] + (k + 0.2 + 0.6 * rng_unit(&pl->prng)) / per * sp;
+            while (seg + 1 < pl->npath - 1) {
+                double l = hypot(pl->path[seg + 1].x - pl->path[seg].x, pl->path[seg + 1].z - pl->path[seg].z);
+                if (seg_start + l >= ch) break;
+                seg_start += l; seg++;
+            }
+            rp_vec2 a = pl->path[seg], b = pl->path[seg + 1];
+            double l = hypot(b.x - a.x, b.z - a.z), t = l > 1e-9 ? fmin(fmax((ch - seg_start) / l, 0), 1) : 0;
+            double x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+            if (!add_line(pl, pl->st_sample[i], x, z, x, z, 1)) { pl->st = RP_FAILED; return; }
+            rp_ground g = { ch, pl->npb - 1 };
+            pl->res.ground[pl->res.ground_count++] = g;
+        }
     pl->st = pl->pending ? RP_SAMPLING : RP_READY;
+}
+
+/* The road is straight from stake to stake, the ground is not. Every reading is shared by the two stakes beside it, by
+ * distance: w[i] metres of road and their mean height for stake i. The dirt balance is then exact with both. */
+static void ground_at_stakes(const rp_result* o, double* w, double* mean) {
+    const rp_stake* s = o->stakes;
+    for (int i = 0; i < o->stake_count; i++) w[i] = mean[i] = 0;
+    for (int i = 0, j = 0; i + 1 < o->stake_count; i++) {
+        double a = s[i].station, l = s[i + 1].station - a, f0 = 0, h0 = s[i].terrain;
+        for (int last = 0; !last;) {
+            last = j >= o->ground_count || o->ground[j].station >= s[i + 1].station;
+            double f = last ? 1 : (o->ground[j].station - a) / l, h = last ? s[i + 1].terrain : o->ground[j].h, q = 0.5 * (f - f0) * l;
+            w[i] += q * (2 - f0 - f); w[i + 1] += q * (f0 + f);
+            mean[i] += q * ((1 - f0) * h0 + (1 - f) * h); mean[i + 1] += q * (f0 * h0 + f * h);
+            f0 = f; h0 = h; j += !last;
+        }
+    }
+    for (int i = 0; i < o->stake_count; i++) mean[i] = w[i] > 1e-9 ? mean[i] / w[i] : s[i].terrain;
+}
+
+/* the volumes of the grade in the stakes, over every reading; returns its depth_cost */
+static double add_up(rp_result* o, const double* w, const double* mean, double width, double limit) {
+    rp_stake* s = o->stakes;
+    double cost = 0, spare = 0;
+    o->cut = o->fill = o->side = 0;
+    for (int i = 0; i < o->stake_count; i++) {
+        s[i].delta = s[i].worst = s[i].grade - s[i].terrain;
+        s[i].spare = spare += w[i] * (mean[i] - s[i].grade) * width;
+        double half = 0.5 * (s[i + 1 < o->stake_count ? i + 1 : i].station - s[i ? i - 1 : 0].station);
+        o->side += half * side_area(s[i].side, width, s[i].delta);
+    }
+    for (int i = 0, j = 0; i + 1 < o->stake_count; i++) {
+        double a = s[i].station, l = s[i + 1].station - a, f0 = 0, d0 = s[i].delta;
+        for (int last = 0; !last;) {
+            last = j >= o->ground_count || o->ground[j].station >= s[i + 1].station;
+            double f = last ? 1 : (o->ground[j].station - a) / l;
+            double d = last ? s[i + 1].delta : s[i].grade + (s[i + 1].grade - s[i].grade) * f - o->ground[j].h, q = 0.5 * (f - f0) * l;
+            o->fill += q * width * (fmax(d0, 0) + fmax(d, 0)); o->cut += q * width * (fmax(-d0, 0) + fmax(-d, 0));
+            cost += q * (depth_cost(d0, limit) + depth_cost(d, limit));
+            rp_stake* near_ = &s[f < 0.5 ? i : i + 1];
+            if (fabs(d) > fabs(near_->worst)) near_->worst = d;
+            f0 = f; d0 = d; j += !last;
+        }
+    }
+    o->cut += 0.5 * o->side; o->fill += 0.5 * o->side;        /* cut on one side, filled on the other */
+    return cost;
 }
 
 static void finish(rp_planner* pl) {
@@ -785,41 +1146,37 @@ static void finish(rp_planner* pl) {
     int n = pl->nst;
     double* t = (double*)malloc(sizeof(double) * (size_t)n);
     double* gl = (double*)malloc(sizeof(double) * (size_t)n);
-    r->stakes = (rp_stake*)malloc(sizeof(rp_stake) * (size_t)n);
-    if (!t || !gl || !r->stakes) { free(t); free(gl); pl->st = RP_FAILED; return; }
-    for (int i = 0; i < n; i++) t[i] = pl->s[pl->st_sample[i]].h;
+    double* w = (double*)malloc(sizeof(double) * (size_t)n);
+    r->stakes = (rp_stake*)calloc((size_t)n, sizeof(rp_stake));
+    if (!t || !gl || !w || !r->stakes) { free(t); free(gl); free(w); pl->st = RP_FAILED; return; }
+    r->stake_count = n;
+    for (int i = 0; i < n; i++) { r->stakes[i].station = pl->st_ch[i]; r->stakes[i].terrain = pl->s[pl->st_sample[i]].h; }
+    ground_at_stakes(r, w, t);
     double rise = pl->p.grade_max * (n > 1 ? pl->st_ch[1] - pl->st_ch[0] : 0);   /* the stations are evenly spaced */
     double* fix = (double*)malloc(sizeof(double) * (size_t)n);
     if (fix) {
         for (int i = 0; i < n; i++) fix[i] = NAN;
-        fix[0] = pl->p.fix_start ? pl->p.h_start : t[0];
-        fix[n - 1] = pl->p.fix_end ? pl->p.h_end : t[n - 1];
+        fix[0] = pl->p.fix_start ? pl->p.h_start : r->stakes[0].terrain;
+        fix[n - 1] = pl->p.fix_end ? pl->p.h_end : r->stakes[n - 1].terrain;
     }
     int fits = fix && fit_grade(t, n, rise, NULL, pl->p.grade_step, 0, pl->p.fix_tol, NULL, NULL, fix, gl);
     free(fix);
-    if (!fits) { free(t); free(gl); pl->st = RP_FAILED; return; }
-    r->stake_count = n;
-    r->cut = r->fill = r->max_grade = 0;
+    if (!fits) { free(t); free(gl); free(w); pl->st = RP_FAILED; return; }
+    r->max_grade = 0;
     for (int i = 0; i < n; i++) {
         rp_stake* s = &r->stakes[i];
-        s->station = pl->st_ch[i];
-        s->x = pl->st_pos[i].x; s->z = pl->st_pos[i].z;
-        s->terrain = t[i]; s->grade = gl[i]; s->delta = gl[i] - t[i];
-        /* each stake stands for half the gap on each side */
+        s->x = pl->st_pos[i].x; s->z = pl->st_pos[i].z; s->grade = gl[i];
+        rp_vec2 from = pl->st_pos[i ? i - 1 : 0], to = pl->st_pos[i + 1 < n ? i + 1 : i];
+        s->side = side_slope(&pl->pt[pl->st_sample[i]], to.x - from.x, to.z - from.z);
         double before = i > 0 ? pl->st_ch[i] - pl->st_ch[i - 1] : 0;
-        double after = i + 1 < n ? pl->st_ch[i + 1] - pl->st_ch[i] : 0;
-        double vol = fabs(s->delta) * pl->p.road_width * 0.5 * (before + after);
-        if (s->delta > 0) r->fill += vol; else r->cut += vol;
-        s->spare = r->cut - r->fill;
-        if (i > 0 && before > 1e-6) {
-            double g = fabs(gl[i] - gl[i - 1]) / before;
-            if (g > r->max_grade) r->max_grade = g;
-        }
+        if (before > 1e-6) r->max_grade = fmax(r->max_grade, fabs(gl[i] - gl[i - 1]) / before);
     }
+    add_up(r, w, t, pl->p.road_width, 0);
+    free(w);
     free(t); free(gl);
     r->path = pl->path; r->path_count = pl->npath;
     r->length = n ? pl->st_ch[n - 1] : 0;
-    r->samples = pl->ns;
+    r->samples = pl->asked;
     pl->st = RP_DONE;
 }
 
@@ -846,6 +1203,7 @@ rp_planner* rp_create_guided(const rp_params* p, rp_vec2 a, rp_vec2 b, const rp_
     if (pl->p.road_width <= 0) pl->p.road_width = 6;
     pl->a = a; pl->b = b;
     pl->rng = p->seed * 0x2545F4914F6CDD1Dull + 0x1234567ull;
+    pl->prng = pl->rng ^ 0x5DEECE66D1234567ull;
     pl->hq = pl->p.cell_fine * 0.5;
     double L = hypot(b.x - a.x, b.z - a.z);
     double m = fmax(pl->p.margin * L, 2 * pl->p.cell_coarse);
@@ -861,6 +1219,10 @@ rp_planner* rp_create_guided(const rp_params* p, rp_vec2 a, rp_vec2 b, const rp_
         pl->bx0 = fmin(pl->bx0, q->x - r); pl->bx1 = fmax(pl->bx1, q->x + r);
         pl->bz0 = fmin(pl->bz0, q->z - r); pl->bz1 = fmax(pl->bz1, q->z + r);
     }
+    if (pl->p.has_area) {                                     /* nothing to look for past the edge */
+        pl->bx0 = fmin(fmax(pl->bx0, p->area_x0), fmin(a.x, b.x)); pl->bx1 = fmax(fmin(pl->bx1, p->area_x1), fmax(a.x, b.x));
+        pl->bz0 = fmin(fmax(pl->bz0, p->area_z0), fmin(a.z, b.z)); pl->bz1 = fmax(fmin(pl->bz1, p->area_z1), fmax(a.z, b.z));
+    }
     pl->hscale = pl->p.w_dist * (1.0 - strongest);
     pl->cell = pl->p.cell_coarse;
     pl->level = 0;
@@ -874,10 +1236,12 @@ rp_planner* rp_create_guided(const rp_params* p, rp_vec2 a, rp_vec2 b, const rp_
 void rp_destroy(rp_planner* pl) {
     if (!pl) return;
     free_level(pl);
+    free(pl->pt); free(pl->pb);
     free(pl->s); free(pl->soil); free(pl->have); free(pl->open); free(pl->hash);
     free(pl->path); free(pl->path_relief); free(pl->cpath); free(pl->crelief);
     free(pl->st_pos); free(pl->st_ch); free(pl->st_sample);
-    free(pl->res.stakes);
+    free(pl->res.stakes); free(pl->res.ground);
+    free(pl->path_s); free(pl->path_guess); free(pl->path_st); free(pl->lk); free(pl->lkh); free(pl->bpath); free(pl->brelief);
     free(pl->guides);
     free(pl);
 }
@@ -896,31 +1260,50 @@ double rp_progress(const rp_planner* pl) {
     return (done + 0.9 * inner) * per;
 }
 
+int rp_only_height(int id) { return id >= 0 && (id & PROBE_BIT) != 0; }
+
+static int answered(const rp_planner* pl, int id) {
+    if (!(id & PROBE_BIT)) return pl->have[id];
+    return !isnan(pl->pb[(id & ~PROBE_BIT) - pl->pbase].h);
+}
+
 int rp_requests(rp_planner* pl, rp_request* out, int max) {
     int n = 0;
     if (pl->st != RP_SAMPLING || !pl->nopen) return 0;
     /* compact supplied ids away now and then */
     if (pl->pending * 2 < pl->nopen) {
         int k = 0;
-        for (int i = 0; i < pl->nopen; i++) if (!pl->have[pl->open[i]]) pl->open[k++] = pl->open[i];
+        for (int i = 0; i < pl->nopen; i++) if (!answered(pl, pl->open[i])) pl->open[k++] = pl->open[i];
         pl->nopen = k;
         pl->rr = 0;
     }
     for (int scanned = 0; scanned < pl->nopen && n < max; scanned++) {
         if (pl->rr >= pl->nopen) pl->rr = 0;
         int id = pl->open[pl->rr++];
-        if (pl->have[id]) continue;
-        out[n].id = id; out[n].x = pl->s[id].x; out[n].z = pl->s[id].z;
+        if (answered(pl, id)) continue;
+        out[n].id = id;
+        if (id & PROBE_BIT) {
+            const probe* q = &pl->pb[(id & ~PROBE_BIT) - pl->pbase];
+            const sample* s = &pl->s[q->of];
+            out[n].x = s->x + q->dx; out[n].z = s->z + q->dz;
+        } else { out[n].x = pl->s[id].x; out[n].z = pl->s[id].z; }
         n++;
     }
     return n;
 }
 
 void rp_supply(rp_planner* pl, int id, double height, double soil) {
-    if (id < 0 || id >= pl->ns || pl->have[id]) return;
-    pl->s[id].h = height;
-    pl->soil[id] = soil;
-    pl->have[id] = 1;
+    if (id < 0) return;
+    if (id & PROBE_BIT) {
+        int k = (id & ~PROBE_BIT) - pl->pbase;
+        if (k < 0 || k >= pl->npb || !isnan(pl->pb[k].h) || isnan(height)) return;
+        pl->pb[k].h = height;
+    } else {
+        if (id >= pl->ns || pl->have[id]) return;
+        pl->s[id].h = height;
+        pl->soil[id] = soil;
+        pl->have[id] = 1;
+    }
     if (--pl->pending == 0) {
         pl->nopen = 0; pl->rr = 0;
         if (pl->st == RP_SAMPLING) pl->st = RP_READY;
@@ -930,9 +1313,49 @@ void rp_supply(rp_planner* pl, int id, double height, double soil) {
 
 rp_status rp_step(rp_planner* pl) {
     if (pl->st != RP_READY) return pl->st;
+    if (pl->checking) {                                   /* the last path was read: what it really costs */
+        weigh_links(pl);
+        pl->checking = 0;
+        for (int i = 1; i < pl->npath; i++) {
+            const link* l = pl->path_guess[i] < 0 ? NULL : find_link(pl, pl->path_s[i - 1], pl->path_s[i]);
+            if (l) {                                      /* both ways are worked out again */
+                int u = pl->path_st[i - 1] / (NDIR + 1), v = pl->path_st[i] / (NDIR + 1), d = pl->path_st[i] % (NDIR + 1);
+                work_out(pl, u, d); work_out(pl, v, (d & 8) | ((d + 4) & 7));
+            }
+            if (l) pl->cand += pl->p.w_earth * 0.5 * (pl->soil[l->u] + pl->soil[l->v]) * l->extra - pl->path_guess[i];
+        }
+        if (pl->cand < pl->bcost) {
+            rp_vec2* p = (rp_vec2*)malloc(sizeof(rp_vec2) * (size_t)pl->npath);
+            double* r = (double*)malloc(sizeof(double) * (size_t)pl->npath);
+            if (p && r) {
+                memcpy(p, pl->path, sizeof(rp_vec2) * (size_t)pl->npath); memcpy(r, pl->path_relief, sizeof(double) * (size_t)pl->npath);
+                free(pl->bpath); free(pl->brelief);
+                pl->bpath = p; pl->brelief = r; pl->nbpath = pl->npath; pl->bcost = pl->cand;
+            } else { free(p); free(r); }
+        }
+    }
+    if (pl->phase) for (int i = 0; i < pl->res.ground_count; i++) pl->res.ground[i].h = pl->pb[(int)pl->res.ground[i].h].h;
+    fit_patches(pl);
     if (pl->phase == 0) {
-        double cost = 0;
-        if (!run_astar(pl, &cost)) {
+        if (!pl->rounds) choose_spots(pl);
+        double cost = DBL_MAX;
+        int look = pl->p.check_step > 0 && pl->p.check_rounds >= 1;
+        int found = !(look && pl->rounds >= (int)pl->p.check_rounds && pl->bcost < DBL_MAX) && run_astar(pl, &cost);
+        if (found) { pl->res.path = pl->path; pl->res.path_count = pl->npath; }
+        if (found && look && cost < pl->bcost && read_path(pl)) {
+            pl->cand = cost; pl->rounds++; pl->checking = 1;
+            pl->st = pl->pending ? RP_SAMPLING : RP_READY;
+            set_text(pl);
+            return pl->st;
+        }
+        if (pl->bcost < DBL_MAX && cost >= pl->bcost) {   /* nothing better is left, or enough was read */
+            free(pl->path); free(pl->path_relief);
+            pl->path = pl->bpath; pl->path_relief = pl->brelief; pl->npath = pl->nbpath; cost = pl->bcost;
+            pl->bpath = NULL; pl->brelief = NULL; pl->bcost = DBL_MAX;
+            pl->res.path = pl->path; pl->res.path_count = pl->npath;
+            found = 1;
+        }
+        if (!found) {
             pl->st = RP_FAILED;
             snprintf(pl->text, sizeof pl->text, "nenhum caminho no nivel %d", pl->level);
             return pl->st;
@@ -991,7 +1414,8 @@ int rp_samples(const rp_planner* pl, const double** xyzh) {
 }
 
 /* ================================================================== route */
-#define RP_SEG_SHIFT 22                 /* request id = segment << 22 | local id (4M samples a segment) */
+#define RP_SEG_SHIFT 24                 /* request id = segment (mod 128: only one is open) << 24 | local id */
+#define SEG_TAG(k) ((k) & 127)
 
 #define MAX_TRIES 3
 #define MAX_SPOTS 12                    /* spots without dirt marked after each try */
@@ -1060,8 +1484,8 @@ void rp_route_destroy(rp_route* r) {
     if (!r) return;
     if (r->seg) for (int i = 0; i < r->nseg; i++) rp_destroy(r->seg[i]);
     free(r->seg); free(r->pts); free(r->high); free(r->guides);
-    free(r->res.path); free(r->res.stakes);
-    free(r->best.path); free(r->best.stakes);
+    free(r->res.path); free(r->res.stakes); free(r->res.ground);
+    free(r->best.path); free(r->best.stakes); free(r->best.ground);
     free(r);
 }
 
@@ -1085,13 +1509,13 @@ double rp_route_progress(const rp_route* r) {
 int rp_route_requests(rp_route* r, rp_request* out, int max) {
     if (r->st != RP_SAMPLING || r->cur >= r->nseg) return 0;
     int n = rp_requests(r->seg[r->cur], out, max);
-    for (int i = 0; i < n; i++) out[i].id |= r->cur << RP_SEG_SHIFT;
+    for (int i = 0; i < n; i++) out[i].id |= SEG_TAG(r->cur) << RP_SEG_SHIFT;
     return n;
 }
 
 void rp_route_supply(rp_route* r, int id, double height, double soil) {
-    int seg = id >> RP_SEG_SHIFT;
-    if (seg != r->cur || r->cur >= r->nseg) return;
+    int seg = r->cur;
+    if (id < 0 || seg >= r->nseg || id >> RP_SEG_SHIFT != SEG_TAG(seg)) return;
     rp_supply(r->seg[seg], id & ((1 << RP_SEG_SHIFT) - 1), height, soil);
     r->st = rp_status_of(r->seg[seg]);
     route_text(r);
@@ -1099,14 +1523,15 @@ void rp_route_supply(rp_route* r, int id, double height, double soil) {
 
 static void route_join(rp_route* r) {
     rp_result* o = &r->res;
-    int np = 0, ns = 0;
+    int np = 0, ns = 0, ng = 0;
     for (int i = 0; i < r->nseg; i++) {
         const rp_result* q = rp_get_result(r->seg[i]);
-        np += q->path_count; ns += q->stake_count;
+        np += q->path_count; ns += q->stake_count; ng += q->ground_count;
     }
     o->path = (rp_vec2*)malloc(sizeof(rp_vec2) * (size_t)np);
     o->stakes = (rp_stake*)malloc(sizeof(rp_stake) * (size_t)ns);
-    if (!o->path || !o->stakes) { r->st = RP_FAILED; return; }
+    o->ground = (rp_ground*)malloc(sizeof(rp_ground) * (size_t)(ng + 1));
+    if (!o->path || !o->stakes || !o->ground) { r->st = RP_FAILED; return; }
     double ch0 = 0;
     for (int i = 0; i < r->nseg; i++) {
         const rp_result* q = rp_get_result(r->seg[i]);
@@ -1116,8 +1541,9 @@ static void route_join(rp_route* r) {
             s.station += ch0;
             o->stakes[o->stake_count++] = s;
         }
+        for (int k = 0; k < q->ground_count; k++) { rp_ground g = q->ground[k]; g.station += ch0; o->ground[o->ground_count++] = g; }
         ch0 += q->length;
-        o->length += q->length; o->cut += q->cut; o->fill += q->fill; o->cost += q->cost;
+        o->length += q->length; o->cut += q->cut; o->fill += q->fill; o->side += q->side; o->cost += q->cost;
         o->samples += q->samples; o->reexpansions += q->reexpansions;
         if (q->max_grade > o->max_grade) o->max_grade = q->max_grade;
         if (i == 0) { o->levels = q->levels; memcpy(o->level, q->level, sizeof o->level); }
@@ -1146,20 +1572,21 @@ static double spots_cost(const rp_route* r) {
 static int route_haul(rp_route* r, int reverse, double* score) {
     rp_result* o = &r->res;
     int n = o->stake_count;
-    double* buf = (double*)malloc(sizeof(double) * (size_t)n * 5);
+    double* buf = (double*)malloc(sizeof(double) * (size_t)n * 7);
     if (!buf || n < 2) { free(buf); return n < 2; }
-    double *t = buf, *g = buf + n, *w = buf + 2 * n, *gap = buf + 3 * n, *fix = buf + 4 * n, cost = 0;
+    double *t = buf, *g = buf + n, *w = buf + 2 * n, *gap = buf + 3 * n, *fix = buf + 4 * n, *fw = buf + 5 * n, *mean = buf + 6 * n, cost = 0;
+    ground_at_stakes(o, fw, mean);
     const rp_stake* s = o->stakes;
     for (int i = 0; i < n; i++) {
         int k = reverse ? n - 1 - i : i;
-        t[i] = s[k].terrain; g[i] = s[k].grade;
+        t[i] = mean[k]; g[i] = s[k].grade;
         double before = k > 0 ? s[k].station - s[k - 1].station : 0, after = k + 1 < n ? s[k + 1].station - s[k].station : 0;
-        w[i] = 0.5 * (before + after);                    /* each stake stands for half the gap on each side */
+        w[i] = fw[k];                                     /* the road each stake stands for */
         gap[i] = reverse ? before : after;                /* the dirt missing here is missing until the next stake */
         fix[i] = NAN;
         for (int p = 0; p < r->npts; p++) {
             int at = p == 0 ? k == 0 : p + 1 == r->npts ? k == n - 1 : hypot(s[k].x - r->pts[p].x, s[k].z - r->pts[p].z) < 1e-6;
-            if (at) fix[i] = isnan(r->high[p]) ? t[i] : r->high[p];
+            if (at) fix[i] = isnan(r->high[p]) ? s[k].terrain : r->high[p];
         }
     }
     double haul = r->p.w_haul;
@@ -1169,17 +1596,14 @@ static int route_haul(rp_route* r, int reverse, double* score) {
     if (reverse) o->missing_back = missing;
     else if (ok) {
         o->missing = missing;
-        o->cut = o->fill = o->max_grade = 0;
-        spare = 0;
+        o->max_grade = 0;
         for (int i = 0; i < n; i++) {
-            rp_stake* q = &o->stakes[i];
-            double vol = w[i] * (t[i] - g[i]) * r->p.road_width;
-            q->grade = g[i]; q->delta = g[i] - t[i];
-            q->spare = spare += vol;
+            o->stakes[i].grade = g[i];
             if (fabs(g[i] - fix[i]) > o->off_mark) { o->off_mark = fabs(g[i] - fix[i]); o->off_at = i; }   /* false for a NAN */
-            if (vol > 0) o->cut += vol; else o->fill -= vol;
             if (i && gap[i - 1] > 1e-6) o->max_grade = fmax(o->max_grade, fabs(g[i] - g[i - 1]) / gap[i - 1]);
         }
+        cost += add_up(o, fw, mean, r->p.road_width, r->p.depth_max);   /* the bumps between the stakes, too */
+        for (int i = 0; i < n; i++) cost -= w[i] * depth_cost(t[i] - g[i], r->p.depth_max);
         o->cost -= spots_cost(r);
         *score = o->cost + r->p.w_earth * cost;
     }
@@ -1189,7 +1613,7 @@ static int route_haul(rp_route* r, int reverse, double* score) {
 
 /* a stake deeper than the limit (and 10 cm: the rest is the ground's own roughness) */
 static int too_deep(const rp_route* r, const rp_stake* s) {
-    return r->p.depth_max > 0 && fabs(s->delta) > r->p.depth_max + 0.1;
+    return r->p.depth_max > 0 && fabs(s->worst) > r->p.depth_max + 0.1;
 }
 
 /* marks where the dirt is missing or the cut is too deep, so that the next try looks for another way; returns how many spots */
@@ -1223,9 +1647,9 @@ static int route_finish(rp_route* r) {
     int again = wrong && r->tries < MAX_TRIES && mark_spots(r) > 0;
     int samples = r->res.samples + r->best.samples, reexp = r->res.reexpansions + r->best.reexpansions;
     if (!r->best.stakes || score < r->best_score) {
-        free(r->best.path); free(r->best.stakes);
+        free(r->best.path); free(r->best.stakes); free(r->best.ground);
         r->best = r->res; r->best_score = score;
-    } else { free(r->res.path); free(r->res.stakes); }
+    } else { free(r->res.path); free(r->res.stakes); free(r->res.ground); }
     memset(&r->res, 0, sizeof r->res);
     r->best.samples = samples; r->best.reexpansions = reexp;
     if (again) {

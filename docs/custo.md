@@ -9,6 +9,7 @@ custo = w_dist  · d
       + w_curva · célula · (ângulo / 45°)²
       + w_solo  · d · (solo − 1)                                       (se solo > 1)
       + travessia (passos diagonais e em L)
+      + w_terra · solo · d · (área lateral / largura + rugosidade)     (média dos dois nós)
 ```
 
 e, com sugestões do jogador, medidas no meio do passo:
@@ -29,6 +30,7 @@ cada trecho começa e termina no terreno do ponto.
 | Rampa | estrada confortável | zero até a rampa ideal; cresce ao quadrado até a máxima. Acima da máxima, o termo de terra assume |
 | Curva | traçado suave | 16 direções de passo (incluindo movimentos em L), então os ângulos vão de 22,5° em 22,5° |
 | Solo | evitar rocha e lama | o fator de solo vem do Luau (`terrain.material`); 1 = terra comum |
+| Nivelar de lado | usar chão já plano, como uma estrada pronta | com inclinação lateral *t*, largura *w* e eixo a *h* do chão, a área é t · (w/2 − h/t)², metade corte e metade aterro |
 | Travessia | não "furar" quinas | um passo diagonal passa entre dois outros nós: se algum deles está muito acima ou abaixo da reta entre as pontas, cobra como terra (peso ½) |
 
 ## As barras do painel
@@ -61,7 +63,8 @@ O A\* só estima a terra passo a passo. Depois que o eixo está pronto:
    minimiza Σ |greide − terreno| com |greide[i+1] − greide[i]| ≤ rampa_max × espaçamento, e as pontas presas no
    terreno ou na altura escolhida (`h_start`, `h_end`, `rp_guide.height`). Se a rampa não deixa chegar lá, para na altura
    mais próxima e `off_mark` diz quanto faltou. O A\* não olha essas alturas: só o greide. Uma janela deslizante de mínimo deixa o cálculo em O(estacas × alturas).
-4. Corte e aterro de cada estaca = |delta| × largura × metade dos vãos vizinhos.
+4. Corte e aterro somam cada leitura do chão entre as estacas (uma a cada 0,25 m) contra a reta de uma estaca à outra, mais a terra para nivelar a pista de
+   lado a lado (`side`).
 
 ## Evitar cortes fundos
 
@@ -74,7 +77,7 @@ d + d²/(2m) + 10·(d − m) + 10·(d − m)²/m        (os dois últimos só ac
 
 Assim vale mais espalhar o corte e o aterro do que abrir uma vala, inclusive para juntar terra. É um limite macio: a
 rampa máxima e as pontas no terreno continuam valendo. Estaca mais de 10 cm além do limite também faz o A\* procurar
-outro caminho. A conta olha o chão nas estacas: num terreno inclinado de lado, a borda de cima da pista corta mais.
+outro caminho. A profundidade é a do eixo: num terreno inclinado de lado, a borda de cima da pista corta mais.
 
 ## Cortar primeiro, aterrar depois
 

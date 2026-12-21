@@ -6,6 +6,7 @@ static void TakeSnapshot() {
     const rp_result* r = rp_route_result(g_rt);
     g_snap.path.assign(r->path, r->path + (r->path ? r->path_count : 0));
     g_snap.stakes.assign(r->stakes, r->stakes + (r->stakes ? r->stake_count : 0));
+    g_snap.ground.assign(r->ground, r->ground + (r->ground && rp_route_status(g_rt) == RP_DONE ? r->ground_count : 0));
     g_snap.samples.clear();
     for (int sg = 0; sg < rp_route_segments(g_rt); sg++) {
         const double* s;
@@ -17,14 +18,15 @@ static void TakeSnapshot() {
             g_snap.samples.push_back((float)s[i * 4 + 3]);
         }
     }
-    g_snap.length = r->length; g_snap.cut = r->cut; g_snap.fill = r->fill; g_snap.max_grade = r->max_grade;
+    g_snap.length = r->length; g_snap.cut = r->cut; g_snap.fill = r->fill; g_snap.side = r->side; g_snap.max_grade = r->max_grade;
     g_snap.missing = r->missing; g_snap.missing_back = r->missing_back;
     g_snap.off_mark = r->off_mark; g_snap.off_at = r->off_at;
     g_snap.short_at = -1;
     double worst = 0;
     g_snap.deep_cut = g_snap.deep_fill = 0; g_snap.cut_at = g_snap.fill_at = -1;
     for (int i = 0; i < (int)g_snap.stakes.size(); i++) {
-        double d = g_snap.stakes[i].delta;
+        double d = g_snap.stakes[i].worst, x = g_snap.stakes[i].x, z = g_snap.stakes[i].z;
+        if (g_has_land) g_snap.edge = fmin(g_snap.edge, fmin(fmin(x - g_land[0], g_land[2] - x), fmin(z - g_land[1], g_land[3] - z)) - 0.5 * g_params.road_width);
         if (-d > g_snap.deep_cut) { g_snap.deep_cut = -d; g_snap.cut_at = i; }
         if (d > g_snap.deep_fill) { g_snap.deep_fill = d; g_snap.fill_at = i; }
         if (g_snap.stakes[i].spare < worst) { worst = g_snap.stakes[i].spare; g_snap.short_at = i; }
@@ -42,6 +44,9 @@ void StartPlan() {
     p.seed = g_seed;
     p.fix_start = g_marks.la.fixed; p.h_start = g_marks.la.h;
     p.fix_end = g_marks.lb.fixed; p.h_end = g_marks.lb.h;
+    p.has_area = g_has_land;
+    if (g_has_land) p.ground_step = fmax(g_land_cell, 0.1);
+    p.area_x0 = g_land[0]; p.area_z0 = g_land[1]; p.area_x1 = g_land[2]; p.area_z1 = g_land[3];
     std::vector<rp_guide> gs;
     for (const Guide& g : g_marks.guides) gs.push_back(rp_guide{ g.kind, g.x, g.z, g.r, g.s, g.lv.fixed, g.lv.h });
     g_rt = rp_route_create(&p, g_marks.a, g_marks.b, gs.data(), (int)gs.size());

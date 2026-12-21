@@ -47,7 +47,10 @@ struct Snapshot {                       // the last result, for the panel and Lu
     std::vector<rp_vec2> path;
     std::vector<rp_stake> stakes;
     std::vector<float> samples;         // x, z, level (thinned)
+    std::vector<rp_ground> ground;      // the ground read between the stakes
     double length = 0, cut = 0, fill = 0, max_grade = 0;
+    double edge = 1e9;                      // metres from the side of the road to the map's edge, the least
+    double side = 0;                        // m3 of cut + fill only to make it flat across
     double missing = 0, missing_back = 0;   // m3 a bulldozer lacks on the way, from the start and from the end
     double deep_cut = 0, deep_fill = 0;     // metres, the deepest planned
     int cut_at = -1, fill_at = -1;          // and at which stake
@@ -76,6 +79,9 @@ inline std::mutex g_mx;
 inline std::condition_variable g_cv;
 inline rp_route* g_rt = nullptr;
 inline rp_params g_params;
+inline bool g_has_land = false;             // where the map ends: x0, z0, x1, z1 (known when the DLL reads the ground)
+inline double g_land[4] = {};
+inline double g_land_cell = 0.25;            // metres between the heights the game keeps: between them there is nothing more to read
 inline float g_balance = 0.5f;
 inline Marks g_marks;
 inline std::vector<Marks> g_undo;

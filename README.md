@@ -124,6 +124,15 @@ build\rp_sim.exe --balance 0.5 --via 700,350 --prefer 430,60,90,0.85 --avoid 600
 | `--curve` | 1.5 | peso das curvas |
 | `--coarse`, `--fine` | 32, 4 | célula da grade grossa e da final (m) |
 | `--jitter` | 0.8 | quanto cada amostra se move na célula (0 a 1) |
+| `--points` | 16 | alturas lidas em volta de cada ponto (0 = só o ponto) |
+| `--reach` | 0 | limite: 0 = borda da estrada, 1 = próximo ponto |
+| `--spread` | 0.5 | desvio-padrão, fração do limite |
+| `--spots` | 4 | lugares testados por célula grande |
+| `--check`, `--rounds` | 1, 10 | metros entre as leituras ao longo de cada caminho e quantos caminhos ler por nível (0 = nenhum) |
+| `--ground` | 0.25 | metros entre as leituras da estrada pronta (0 = só as estacas) |
+| `--bumps M` | 0 | morrinhos de até uns 2×M metros no terreno |
+| `--edge M` | — | liga a borda do mapa (0 a 1024 m), com margem de M metros |
+| `--road` | 0 | 1 = põe uma estrada antiga de 6 m no terreno |
 | `--budget` | 300 | alturas lidas por tick |
 | `--ax --az --bx --bz` | 80 120 930 900 | início e fim |
 | `--terrain` | 7 | semente do terreno |

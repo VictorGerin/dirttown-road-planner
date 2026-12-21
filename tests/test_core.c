@@ -21,6 +21,33 @@ static double hollow_hill(double x, double z) { (void)z; return 50 - 4 * exp(-po
 static double hump(double x, double z) { (void)z; return 50 + 5 * exp(-pow((x - 240) / 15, 2)); }
 static double hill_hollow(double x, double z) { return hollow_hill(500 - x, z); }
 /* a deep hollow on the straight line; past z = 130 the ground is flat */
+/* a hillside that climbs 20 % towards +z, and the same with an old road dug into it, 8 m wide and flat, at z = 20 */
+static double hillside(double x, double z) { (void)x; return 50 + 0.2 * z; }
+static double shelf(double x, double z) { (void)x; double d = fabs(z - 20); return d < 4 ? 54 : d < 6 ? 54 + (z - 20) * 0.2 * (d - 4) / 2 : 50 + 0.2 * z; }
+static double on_shelf(const rp_result* x) { int n = 0; for (int i = 0; i < x->stake_count; i++) n += fabs(x->stakes[i].z - 20) < 4; return 100.0 * n / x->stake_count; }
+/* a ridge across the way that ends near z = -40: past the map's edge the road would be shorter and need no digging */
+static double ridge(double x, double z) { double e = 1 / (1 + exp(-(z + 40) / 3)); return 50 + 12 * e * exp(-pow((x - 300) / 20, 2)) * (z < 300 ? 1 : 0); }
+/* waves 5 m long: four between two stakes, so that every stake can be at the same place of one and see flat ground */
+static double waves(double x, double z) { (void)z; return 50 + 0.8 * sin(x * 2 * 3.14159265358979 / 5); }
+/* a bank 2 m thick and 3 m high across the way, with an end at |z| = 60: thinner than the finest grid */
+static double bank(double x, double z) { return 50 + (fabs(x - 151) < 1 && fabs(z) < 60 ? 3 : 0); }
+/* cut + fill of the road along its middle line, measured every 5 cm, m3 */
+static double true_volume(const rp_result* r, double width, hfn h) {
+    double v = 0, ch = 0;
+    for (int i = 0, k = 0; i + 1 < r->path_count; i++) {
+        rp_vec2 a = r->path[i], b = r->path[i + 1];
+        double l = hypot(b.x - a.x, b.z - a.z);
+        int m = (int)(l / 0.05) + 1;
+        for (int j = 0; j < m; j++) {
+            double t = (j + 0.5) / m, s = ch + l * t;
+            while (k + 2 < r->stake_count && r->stakes[k + 1].station < s) k++;
+            const rp_stake *q = &r->stakes[k], *w = q + 1;
+            v += fabs(q->grade + (w->grade - q->grade) * (s - q->station) / (w->station - q->station) - h(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t)) * l / m * width;
+        }
+        ch += l;
+    }
+    return v;
+}
 static double slope6(double x, double z) { (void)z; return 50 + 0.06 * x; }
 static double pit(double x, double z) { double d = hypot(x - 250, z); return 50 - 14 * exp(-d * d / (60 * 60)); }
 
@@ -151,6 +178,8 @@ int main(void) {
         q.margin = 0.05; q.cell_coarse = 16;
         q.grade_max = 0.06; q.grade_ideal = 0.04;
         q.depth_max = 0;                           /* this rule alone; the limit on depth has its own check below */
+        q.check_rounds = q.ground_step = 0;
+        q.patch_points = 0;                        /* nor the slope across: it sends some seeds round the hill */
         q.w_haul = 0;
         rp_route* off = run_route(&q, A, B, NULL, 0, hollow_hill);
         q.w_haul = 1;
@@ -258,6 +287,7 @@ int main(void) {
         rp_vec2 A = { 0, 0 }, B = { 300, 0 };
         rp_params q; rp_params_default(&q);
         q.grade_max = 0.03; q.grade_ideal = 0.02;
+        q.patch_points = q.check_rounds = q.ground_step = 0;   /* this rule alone */
         rp_route* r = run_route(&q, A, B, NULL, 0, slope6);
         const rp_result* x = rp_route_result(r);
         double worst = 0, end = fabs(x->stakes[x->stake_count - 1].grade - x->stakes[x->stake_count - 1].terrain);
@@ -265,6 +295,120 @@ int main(void) {
         CHECK(x->length > 450 && worst < 2.0 && end <= q.fix_tol + 0.06 && fabs(x->stakes[0].delta) <= q.fix_tol + 0.06,
               "subida forte: caminho de %.0f m (reta 300), corte ou aterro de ate %.2f m, fim a %.2f m da altura", x->length, worst, end);
         rp_route_destroy(r);
+    }
+
+    /* 11. the ground around each point: the slope across the road, and a road that is there already */
+    {
+        rp_params q; rp_params_default(&q);
+        rp_vec2 A = { 0, 0 }, B = { 600, 0 };
+        double with = 0, without = 0, said = 0;
+        for (int s = 1; s <= 16; s++) {
+            q.seed = (uint64_t)s;
+            q.patch_points = 8;
+            rp_route* r = run_route(&q, A, B, NULL, 0, shelf);
+            with += on_shelf(rp_route_result(r)) / 16; rp_route_destroy(r);
+            q.patch_points = 0;
+            r = run_route(&q, A, B, NULL, 0, shelf);
+            without += on_shelf(rp_route_result(r)) / 16; rp_route_destroy(r);
+        }
+        CHECK(with > 50 && with > without + 30, "em volta: usa a estrada pronta em %.0f %% das estacas (so com o ponto: %.0f %%)", with, without);
+
+        /* straight along the hillside: 0.2 * 6 * 6 / 4 = 1.8 m3 a metre, half cut and half fill */
+        rp_guide keep[2] = { { RP_GUIDE_VIA, 200, 0 }, { RP_GUIDE_VIA, 400, 0 } };
+        q.seed = 1; q.patch_points = 8; q.w_earth = 0; q.w_curve = 20;
+        rp_route* r = run_route(&q, A, B, keep, 2, hillside);
+        const rp_result* x = rp_route_result(r);
+        double want = 0;
+        for (int i = 0; i < x->stake_count; i++) {
+            const rp_stake *a = &x->stakes[i ? i - 1 : 0], *b = &x->stakes[i + 1 < x->stake_count ? i + 1 : i];
+            double half = 3 - fabs(x->stakes[i].delta) / fmax(x->stakes[i].side, 1e-9);
+            if (half > 0) want += x->stakes[i].side * half * half * 0.5 * (b->station - a->station);
+        }
+        said = x->side / x->length;
+        CHECK(fabs(want - x->side) < 1e-6 * want + 1e-6 && said > 1.3 && said < 1.85 && x->cut >= 0.5 * x->side && x->fill >= 0.5 * x->side,
+              "em volta: nivelar de lado a lado, %.2f m3 por metro (1.80 numa reta)", said);
+        rp_route_destroy(r);
+
+        /* where the points fall: inside the limit, as many as asked, spread evenly to both sides on x and z */
+        rp_params_default(&q);
+        for (int far_ = 0; far_ < 2; far_++) {
+            q.patch_points = 20; q.patch_reach = far_; q.spot_tries = 1; q.w_earth = 1;
+            rp_planner* pl = rp_create(&q, A, B);
+            rp_request* req = (rp_request*)malloc(sizeof(rp_request) * 200000);
+            int n = rp_requests(pl, req, 200000), nodes = 0, probes = 0, outside = 0;
+            const double* s; rp_samples(pl, &s);
+            double sx = 0, sz = 0, xx = 0, zz = 0, limit = far_ ? 16 : 3, cx = 0, cz = 0;
+            for (int i = 0; i < n; i++) {              /* each point comes right before its probes */
+                if (!rp_only_height(req[i].id)) { nodes++; cx = req[i].x; cz = req[i].z; continue; }
+                double dx = req[i].x - cx, dz = req[i].z - cz;
+                probes++; outside += hypot(dx, dz) > limit + 1e-3;
+                sx += dx; sz += dz; xx += dx * dx; zz += dz * dz;
+            }
+            double dev = sqrt(xx / probes) / limit;
+            CHECK(probes == 20 * nodes && !outside && fabs(sx / probes) < 0.03 * limit && fabs(sz / probes) < 0.03 * limit && dev > 0.3 && dev < 0.5 && fabs(sqrt(zz / xx) - 1) < 0.05,
+                  "em volta: %d pontos ate %.0f m, desvio de %.2f do limite, nenhum fora", probes, limit, dev);
+            free(req); rp_destroy(pl);
+        }
+
+        /* 12. the map's edge at z = -45: the whole width stays inside, whatever the seed, the ground and the marks */
+        double nearest = 1e9, strip = 1e9, free_ = 1e9; int failed = 0;
+        for (int s = 1; s <= 8; s++) {
+            for (int k = 0; k < 3; k++) {
+                rp_params_default(&q);
+                q.seed = (uint64_t)s; q.w_soil = 0; q.patch_reach = s & 1;
+                q.has_area = k > 0; q.area_x0 = -60; q.area_z0 = -45; q.area_x1 = 660; q.area_z1 = 700;
+                q.edge_margin = k == 2 ? 20 : 5;
+                rp_vec2 a = { 0, k == 2 ? -41 : 0 }, b = { 600, k == 2 ? -41 : 0 };   /* 2: both marks 1 m from the edge, less the half width */
+                rp_route* e = run_route(&q, a, b, NULL, 0, ridge);
+                const rp_result* y = rp_route_result(e);
+                failed += rp_route_status(e) != RP_DONE;
+                for (int i = 0; i < y->path_count; i++) {
+                    double side = y->path[i].z + 45 - 3;
+                    if (k == 0) free_ = fmin(free_, side);
+                    if (k == 1) nearest = fmin(nearest, side);
+                    if (k == 2 && y->path[i].x > 120 && y->path[i].x < 480) strip = fmin(strip, side);
+                    if (k == 2) failed += side < 1 - 1e-6;
+                }
+                rp_route_destroy(e);
+            }
+        }
+        CHECK(!failed && free_ < 0 && nearest >= 5 - 1e-6 && strip >= 20 - 1e-6,
+              "borda: sem o limite passa a %.1f m, com margem de 5 fica a %.1f m; marcas na faixa: a estrada entra ate %.1f m", free_, nearest, strip);
+
+        rp_params_default(&q);
+        rp_route *one = run_route(&q, A, B, NULL, 0, shelf), *two = run_route(&q, A, B, NULL, 0, shelf);
+        const rp_result *u = rp_route_result(one), *v = rp_route_result(two);
+        int same = u->stake_count == v->stake_count && u->samples == v->samples;
+        for (int i = 0; same && i < u->stake_count; i++) same = u->stakes[i].x == v->stakes[i].x && u->stakes[i].side == v->stakes[i].side;
+        CHECK(same, "em volta: mesma semente, mesma estrada");
+        rp_route_destroy(one); rp_route_destroy(two);
+    }
+
+    /* 13. ground that changes faster than the points and the stakes are apart */
+    {
+        rp_params q; rp_params_default(&q);
+        rp_vec2 A = { 0, 0 }, B = { 300, 0 };
+        double said[2], real[2]; int through[2] = { 0, 0 };
+        for (int on = 0; on < 2; on++) {
+            rp_params_default(&q);
+            q.patch_points = 0;
+            if (!on) q.check_rounds = q.ground_step = 0;
+            rp_route* r = run_route(&q, A, B, NULL, 0, waves);
+            const rp_result* x = rp_route_result(r);
+            said[on] = x->cut + x->fill; real[on] = true_volume(x, q.road_width, waves);
+            double spare = x->stakes[x->stake_count - 1].spare;
+            CHECK(fabs(spare - (x->cut - x->fill)) < 1e-6 * (x->cut + 1), "entre os pontos: a sobra fecha com os totais");
+            rp_route_destroy(r);
+            for (int s = 1; s <= 10; s++) {
+                q.seed = (uint64_t)s;
+                r = run_route(&q, A, B, NULL, 0, bank);
+                through[on] += true_volume(rp_route_result(r), q.road_width, bank) > 5;
+                rp_route_destroy(r);
+            }
+        }
+        CHECK(fabs(said[1] - real[1]) < 0.05 * real[1] && fabs(said[0] - real[0]) > 0.1 * real[0],
+              "entre os pontos: ondas de 5 m, mostra %.0f m3 e sao %.0f (so com as estacas: %.0f e %.0f)", said[1], real[1], said[0], real[0]);
+        CHECK(through[1] == 0 && through[0] > 0, "entre os pontos: um murinho de 2 m e atravessado em %d de 10 sementes (sem ler o caminho: %d)", through[1], through[0]);
     }
 
     printf(fails ? "\n%d falha(s)\n" : "\ntudo certo\n", fails);

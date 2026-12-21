@@ -154,6 +154,7 @@ void DrawProfile(ImVec2 size) {
     if (st.size() < 2) return;
     double lo = 1e9, hi = -1e9;
     for (const rp_stake& s : st) { lo = fmin(lo, fmin(s.terrain, s.grade)); hi = fmax(hi, fmax(s.terrain, s.grade)); }
+    for (const rp_ground& q : g_snap.ground) { lo = fmin(lo, q.h); hi = fmax(hi, q.h); }
     double span = fmax(hi - lo, 1.0), L = st.back().station > 0 ? st.back().station : 1;
     auto P = [&](double ch, double h) {
         return ImVec2(o.x + 6 + (float)(ch / L) * (size.x - 12), o.y + size.y - 6 - (float)((h - lo) / span) * (size.y - 12));
@@ -166,8 +167,23 @@ void DrawProfile(ImVec2 size) {
         dl->AddQuadFilled(t0, t1, g1, g0, ImGui::ColorConvertFloat4ToU32(v));
     }
     for (size_t i = 0; i + 1 < st.size(); i++) {
-        dl->AddLine(P(st[i].station, st[i].terrain), P(st[i + 1].station, st[i + 1].terrain), IM_COL32(120, 85, 40, 255), 1.5f);
+        if (g_snap.ground.empty()) dl->AddLine(P(st[i].station, st[i].terrain), P(st[i + 1].station, st[i + 1].terrain), IM_COL32(120, 85, 40, 255), 1.5f);
         dl->AddLine(P(st[i].station, st[i].grade), P(st[i + 1].station, st[i + 1].grade), paper::kRed, 2.0f);
+    }
+    // the ground as read, bumps and all: in each pixel column from its lowest to its highest reading
+    ImVec2 last(0, 0); bool any = false;
+    for (size_t i = 0; i < g_snap.ground.size();) {
+        ImVec2 top = P(g_snap.ground[i].station, g_snap.ground[i].h), low = top;
+        float col = floorf(top.x);
+        for (; i < g_snap.ground.size(); i++) {
+            ImVec2 q = P(g_snap.ground[i].station, g_snap.ground[i].h);
+            if (floorf(q.x) != col) break;
+            top.y = fminf(top.y, q.y); low.y = fmaxf(low.y, q.y);
+        }
+        ImVec2 mid(top.x, 0.5f * (top.y + low.y));
+        if (any) dl->AddLine(last, mid, IM_COL32(120, 85, 40, 255), 1.5f);
+        if (low.y - top.y > 1) dl->AddLine(top, low, IM_COL32(120, 85, 40, 255), 1.5f);
+        last = mid; any = true;
     }
     ImVec2 m = ImGui::GetIO().MousePos;
     if (ImGui::IsItemHovered() && m.x > o.x + 6) {   // the stake under the cursor

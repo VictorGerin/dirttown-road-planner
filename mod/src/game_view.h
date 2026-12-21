@@ -13,6 +13,7 @@ bool Init(const MLApi* ml);                     // once; false: unknown build
 bool Ready();
 // main thread (ML_TICK) only
 Read Height(uintptr_t site, double x, double z, double* h);
+bool Area(uintptr_t site, double out[4], double* cell);                     // the map: x0, z0, x1, z1 in metres (what is not OUTSIDE); cell: of the ground, metres
 double Soil(uintptr_t site, double x, double h, double z);   // cost factor of the ground there (1 = dirt)
 }
 

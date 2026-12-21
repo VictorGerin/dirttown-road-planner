@@ -82,6 +82,23 @@ Read Height(uintptr_t site, double x, double z, double* h) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return FAIL; }
 }
 
+bool Area(uintptr_t site, double out[4], double* size) {
+    if (!g_base || !site) return false;
+    __try {
+        const int* rect = (const int*)(site + g_b->rect);
+        const int* grid = (const int*)(site + g_b->grid);
+        const int* org = (const int*)(site + g_b->origin);
+        float cell = *(const float*)(site + g_b->cell);
+        if (!(cell > 0.01f && cell < 16) || rect[2] <= 0 || rect[3] <= 0 || grid[0] <= 0 || grid[1] <= 0) return false;
+        *size = cell;
+        for (int k = 0; k < 2; k++) {
+            out[k] = fmax((double)rect[k], (double)org[k]) * cell;
+            out[k + 2] = fmin((double)rect[k] + rect[k + 2], (double)org[k] + grid[k]) * cell;
+        }
+        return out[2] > out[0] && out[3] > out[1];
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 // names other than dirt and mud are guesses (the same table as in road_planner.luau); the log says what the map has
 static double FactorOf(const char* n) {
     static const struct { const char* name; double f; } T[] = {
