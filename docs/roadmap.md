@@ -12,7 +12,7 @@
 - [x] Sugestões: pontos obrigatórios (rota em trechos), pontos de preferência, áreas proibidas ou caras
 - [x] Mini mapa clicável com relevo, prévia colorida por corte e aterro, zoom e arraste
 - [x] Semente editável, "nova a cada cálculo", projeto salvo e carregado (determinismo conferido nos testes)
-- [x] Estacas, linha da estrada e seta desenhadas no mundo pela DLL; terreno lido sem carrinho (build `25c710534b58`)
+- [x] Estacas, linha da estrada e seta desenhadas no mundo pela DLL; terreno lido sem carrinho (builds `25c710534b58` e `8bc760ee0dcf`)
 - [x] Painel em três etapas (marcar, ajustar, construir), com modelos prontos, desfazer e larguras que cabem em qualquer tela
 - [x] Andamento da obra: a estaca fica pronta sozinha quando o chão chega à altura
 - [x] Cortar primeiro, aterrar depois: greide e caminho que deixam a sobra de terra antes do aterro
@@ -23,12 +23,15 @@
 
 - [x] Varas de marcação do próprio jogo fincadas nas estacas, na altura da estrada (`planting.cpp`, `sticks.cpp`)
 - [x] Painel, estacas na tela e andamento da obra testados no jogo (0.1.0 Alpha)
-- [ ] **Testar no jogo:** varas fincadas pelo painel, multiplayer, nomes dos materiais em `terrain.material`, campos `[scripts]` do formato 2, desempenho real de `terrain.height`
+- [x] Varas fincadas pelo painel no jogo (0.1.1 Alpha)
+- [ ] Tipo de solo no build `8bc760ee0dcf`
+- [ ] **Testar no jogo:** multiplayer, nomes dos materiais em `terrain.material`, campos `[scripts]` do formato 2, desempenho real de `terrain.height`
 - [ ] Item "GPS de topografia" pronto no formato 2 do jogo (modelo simples)
 - [ ] Arrastar pontos já marcados no mini mapa; reordenar os pontos obrigatórios
 - [ ] Clicar numa estaca no perfil e destacá-la no mundo
 - [ ] Mostrar várias alternativas ao mesmo tempo no painel e escolher uma
-- [ ] Seção transversal: taludes de corte e aterro, volume com a inclinação lateral do terreno
+- [x] Volume com a inclinação lateral do terreno, relevo lido entre os pontos e margem da borda do mapa (0.1.1 Alpha)
+- [ ] Seção transversal: taludes de corte e aterro
 - [ ] Curvas horizontais com raio mínimo (clotoides ou arcos) no lugar do Chaikin
 - [ ] Terraplenagem em vários raios ao longo da largura (estradas com mais de 24 m) e entre estacas
 - [ ] Usar `world.jobs()` como destino ("ligar a estrada ao serviço")

@@ -1,8 +1,8 @@
 # Instalação no jogo
 
-> Versão 0.1.0 Alpha. As varas de marcação ainda estão em teste dentro do jogo.
+> Versão 0.1.1 Alpha. Veja no [README](../README.md#versões) qual Mod Loader usar com o seu build do jogo. As varas de marcação ainda estão em teste dentro do jogo.
 
-1. **Mod Loader:** instale o [Dirt Town Mod Loader](https://www.nexusmods.com/dirttown/mods/87) 4.x.
+1. **Mod Loader:** instale o [Dirt Town Mod Loader](https://www.nexusmods.com/dirttown/mods/87) da tabela de versões.
 2. **Luau estendido:** em `Dirt Town\mod_configs\mod_loader.ini`, coloque `extended luau = true` e reinicie o jogo.
    Isso vale para todos os scripts instalados: use só com mods de confiança.
 3. **Compilar:** rode `tools\fetch_sdk.bat` e depois `build.bat mod`.

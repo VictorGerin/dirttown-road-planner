@@ -1,6 +1,6 @@
 # Dirt Town Road Planner
 
-**Versão 0.1.0 Alpha** · mod para **Dirt Town** que planeja uma estrada entre dois pontos e mostra no jogo onde cortar e onde aterrar.
+**Versão 0.1.1 Alpha** · mod para **Dirt Town** que planeja uma estrada entre dois pontos e mostra no jogo onde cortar e onde aterrar.
 
 > *English:* a Dirt Town mod that plans a road between two points over the real terrain (weighted A\*, multi-resolution
 > sampling, optimal grade line), shows stakes, cut and fill in the world, and can plant the game's own grade sticks so
@@ -29,21 +29,32 @@
 | Parte | Situação |
 |---|---|
 | Planejamento, painel, mini mapa, estacas no mundo | Funcionando no jogo |
-| Varas de marcação do jogo | Testadas fora do jogo com a função real do jogo; uso no jogo ainda em teste |
-| Leitura do terreno sem carrinho, estacas e varas | **Só no build `25c710534b58` do Dirt Town 0.2.0**. Em outro build o mod avisa no log e essas partes desligam |
+| Varas de marcação do jogo | Fincadas no jogo pelo painel; ainda em teste |
+| Leitura do terreno sem carrinho, estacas e varas | Só nos builds do jogo da [tabela de versões](#versões). Em outro build o mod avisa no log e essas partes desligam |
 | Terraplenagem automática (`Ctrl+U`) | Experimental, precisa do Luau estendido e do carrinho |
 | Multiplayer | Não testado. O plano é só de quem calcula |
 
-> **Atenção:** o Dirt Town foi atualizado em 21/12/2026. Esta Alpha foi feita para o build `25c710534b58`; no build novo o
-> Mod Loader pode não carregar a DLL até ser atualizado, e o mod desliga terreno sem carrinho, estacas e varas. Uma versão
-> para o build novo vem em seguida.
+## Versões
+
+| Dirt Town | Build do jogo | Mod Loader | Road Planner |
+|---|---|---|---|
+| 0.2.0, desde 20/12/2026 | `8bc760ee0dcf` (Steam 27535554) | 4.0.6 com o [PR 10](https://github.com/veilednet/DirtTownModLoader/pull/10) ¹ | **0.1.1 Alpha** |
+| 0.2.0, anterior | `25c710534b58` (Steam 27366926) | 4.0.1 a 4.0.6 | 0.1.0 Alpha ou 0.1.1 Alpha ² |
+
+¹ Em 21/12/2026 o Mod Loader oficial (4.0.6) ainda não reconhece esse build e não carrega a DLL do mod. O suporte está no
+[PR 10](https://github.com/veilednet/DirtTownModLoader/pull/10), ainda não aceito: até sair uma versão oficial com ele, é preciso
+compilar o loader a partir do PR.
+² A 0.1.1 ainda tem o suporte a esse build, mas só foi testada dentro do jogo no build novo.
+
+O build aparece na segunda linha de `Dirt Town\mods\modloader.log`, depois de `game: Dirt Town`. No build `8bc760ee0dcf` o mod ainda não
+lê o tipo de solo: rocha e lama contam como terra comum.
 
 **Faça backup do save** antes de usar as varas ou a terraplenagem: as mudanças ficam gravadas no jogo.
 
 ## Instalar
 
-1. Instale o [Dirt Town Mod Loader](https://www.nexusmods.com/dirttown/mods/87) 4.x.
-2. Baixe `road_planner-0.1.0-alpha.zip` em [Releases](../../releases).
+1. Instale o [Dirt Town Mod Loader](https://www.nexusmods.com/dirttown/mods/87) indicado para o seu build na [tabela de versões](#versões).
+2. Baixe `road_planner-0.1.1-alpha.zip` em [Releases](../../releases).
 3. Extraia a pasta `road_planner` dentro de `Dirt Town\mods\`. Fica assim:
 
    ```text
