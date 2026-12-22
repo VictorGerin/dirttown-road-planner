@@ -38,12 +38,10 @@
 
 | Dirt Town | Build do jogo | Mod Loader | Road Planner |
 |---|---|---|---|
-| 0.2.0, desde 20/12/2026 | `8bc760ee0dcf` (Steam 27535554) | 4.0.6 com o [PR 10](https://github.com/veilednet/DirtTownModLoader/pull/10) ¹ | **0.1.2 Alpha** |
+| 0.2.0, desde 20/12/2026 | `8bc760ee0dcf` (Steam 27535554) | 4.1.1 ¹ | **0.1.2 Alpha** |
 | 0.2.0, anterior | `25c710534b58` (Steam 27366926) | 4.0.1 a 4.0.6 | 0.1.1 Alpha ² |
 
-¹ Em 21/12/2026 o Mod Loader oficial (4.0.6) ainda não reconhece esse build e não carrega a DLL do mod. O suporte está no
-[PR 10](https://github.com/veilednet/DirtTownModLoader/pull/10), ainda não aceito: até sair uma versão oficial com ele, é preciso
-compilar o loader a partir do PR.
+¹ Testado com o Mod Loader 4.1.1 oficial em 22/12/2026. A 4.1.0 também reconhece esse build, mas não foi testada com o mod.
 ² A 0.1.2 só lê as máquinas no build novo e não foi testada no antigo. Nele, use a 0.1.1 (precisa do script Luau e do Luau estendido).
 
 O build aparece na segunda linha de `Dirt Town\mods\modloader.log`, depois de `game: Dirt Town`. No build `8bc760ee0dcf` o mod ainda não
