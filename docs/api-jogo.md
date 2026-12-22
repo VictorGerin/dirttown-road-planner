@@ -48,7 +48,7 @@ Não existe:
 
 O Mod Loader não oferece posição de câmera nem terreno para DLLs. Estes endereços foram achados no executável e valem
 **só para o build `25c710534b58`**; os do build `8bc760ee0dcf` estão na tabela `BUILDS` do mesmo arquivo. A DLL confere o build e os bytes antes de usar; em outro build ela desliga essa
-parte e volta ao carrinho (`terrain.height`) e às marcas do loader. Nada é escrito na memória do jogo.
+parte e o planejador fica sem terreno. Nada é escrito na memória do jogo.
 
 | O quê | Onde | Observação |
 |---|---|---|

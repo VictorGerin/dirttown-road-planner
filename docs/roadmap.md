@@ -7,8 +7,7 @@
 - [x] Corredor adaptativo (relevo) e re-alargamento quando o nível fino descobre obstáculo
 - [x] Suavização do eixo, estacas, greide ótimo por programação dinâmica, volumes de corte e aterro
 - [x] Simulador com terreno sintético (imagens e CSV) e testes automáticos
-- [x] DLL: ponte Luau, cálculo em thread própria, painel ImGui com sliders, planta e perfil, teclas
-- [x] Script Luau: amostragem por tick, estacas 3D, gauge de corte e aterro, terraplenagem estaca a estaca
+- [x] DLL: cálculo em thread própria, painel ImGui com sliders, planta e perfil, teclas
 - [x] Sugestões: pontos obrigatórios (rota em trechos), pontos de preferência, áreas proibidas ou caras
 - [x] Mini mapa clicável com relevo, prévia colorida por corte e aterro, zoom e arraste
 - [x] Semente editável, "nova a cada cálculo", projeto salvo e carregado (determinismo conferido nos testes)
@@ -25,13 +24,12 @@
 - [x] Painel, estacas na tela e andamento da obra testados no jogo (0.1.0 Alpha)
 - [x] Varas fincadas pelo painel no jogo (0.1.1 Alpha)
 - [ ] Tipo de solo no build `8bc760ee0dcf`
-- [ ] **Testar no jogo:** multiplayer, nomes dos materiais em `terrain.material`, campos `[scripts]` do formato 2, desempenho real de `terrain.height`
-- [ ] Item "GPS de topografia" pronto no formato 2 do jogo (modelo simples)
+- [ ] **Testar no jogo:** multiplayer
 - [ ] Arrastar pontos já marcados no mini mapa; reordenar os pontos obrigatórios
 - [ ] Clicar numa estaca no perfil e destacá-la no mundo
 - [ ] Mostrar várias alternativas ao mesmo tempo no painel e escolher uma
+- [x] Só a DLL: script Luau, carrinho e terraplenagem automática removidos; máquinas no mini mapa, norte como no mapa do jogo (0.1.2 Alpha)
+- [x] Eixo em spline cúbica C2 com raio mínimo ajustável, no lugar do Chaikin (0.1.2 Alpha)
 - [x] Volume com a inclinação lateral do terreno, relevo lido entre os pontos e margem da borda do mapa (0.1.1 Alpha)
 - [ ] Seção transversal: taludes de corte e aterro
-- [ ] Curvas horizontais com raio mínimo (clotoides ou arcos) no lugar do Chaikin
-- [ ] Terraplenagem em vários raios ao longo da largura (estradas com mais de 24 m) e entre estacas
 - [ ] Usar `world.jobs()` como destino ("ligar a estrada ao serviço")

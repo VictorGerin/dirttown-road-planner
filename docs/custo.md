@@ -29,7 +29,7 @@ cada trecho começa e termina no terreno do ponto.
 | Terraplenagem | pouco corte/aterro | um desnível acima da rampa máxima precisa de uma rampa de `excesso / rampa_max` metres para ser absorvido. O volume é a cunha ½ · excesso · rampa · largura, dividido pela largura e por 1 m de profundidade, o que dá "metros de estrada equivalente" |
 | Rampa | estrada confortável | zero até a rampa ideal; cresce ao quadrado até a máxima. Acima da máxima, o termo de terra assume |
 | Curva | traçado suave | 16 direções de passo (incluindo movimentos em L), então os ângulos vão de 22,5° em 22,5° |
-| Solo | evitar rocha e lama | o fator de solo vem do Luau (`terrain.material`); 1 = terra comum |
+| Solo | evitar rocha e lama | o fator de solo vem do chão lido pela DLL; 1 = terra comum |
 | Nivelar de lado | usar chão já plano, como uma estrada pronta | com inclinação lateral *t*, largura *w* e eixo a *h* do chão, a área é t · (w/2 − h/t)², metade corte e metade aterro |
 | Travessia | não "furar" quinas | um passo diagonal passa entre dois outros nós: se algum deles está muito acima ou abaixo da reta entre as pontas, cobra como terra (peso ½) |
 

@@ -79,8 +79,7 @@ pontos em volta, não lida inteira.
 O mod lê no jogo o retângulo do mapa. O eixo da estrada nunca passa a menos de meia largura + `edge_margin` (5 m) da
 borda, então a pista inteira fica dentro. Como a área que sobra é um retângulo, as ligações entre pontos e as curvas
 suavizadas também ficam. Uma marca do jogador dentro dessa faixa continua valendo: a estrada sai dela para dentro, sem chegar
-mais perto da borda do que a própria marca, e o painel avisa. Com o carrinho de topografia (versão do jogo que a DLL não
-conhece) o limite do mapa não é lido, e essa proteção não funciona.
+mais perto da borda do que a própria marca, e o painel avisa.
 
 ## Reaproveitamento
 

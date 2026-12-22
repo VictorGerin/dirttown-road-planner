@@ -3,7 +3,7 @@
 # Only the DLL: it reads the ground, the machines and draws the stakes by itself, on the game builds it knows
 # (8bc760ee0dcf, 25c710534b58). No script and no machine are needed.
 name = "Road Planner"
-version = "0.1.1-alpha"
+version = "0.1.2-alpha"
 author = "VictorGerin"
 description = "Planeja estradas pelo terreno (A* ponderado, amostragem multi-resolucao) e marca as estacas."
 loader = "4.0"
