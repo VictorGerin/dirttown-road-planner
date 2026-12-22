@@ -49,6 +49,7 @@ struct Snapshot {                       // the last result, for the panel
     std::vector<float> samples;         // x, z, level (thinned)
     std::vector<rp_ground> ground;      // the ground read between the stakes
     double length = 0, cut = 0, fill = 0, max_grade = 0;
+    double radius = 0;                      // the tightest curve of the centre line, m (0 = straight)
     double edge = 1e9;                      // metres from the side of the road to the map's edge, the least
     double side = 0;                        // m3 of cut + fill only to make it flat across
     double missing = 0, missing_back = 0;   // m3 a bulldozer lacks on the way, from the start and from the end

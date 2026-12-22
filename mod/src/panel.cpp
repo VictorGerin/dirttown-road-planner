@@ -31,6 +31,9 @@ static void Result() {
     if (!g_snap.done) return;
     ui::Text("Estrada de %.0f m, subida de ate %.1f %%. Cortar %.0f m3, aterrar %.0f m3.",
              g_snap.length, g_snap.max_grade * 100, g_snap.cut, g_snap.fill);
+    if (g_snap.radius > 0) ui::Text("Curva mais fechada: raio de %.0f m%s.", g_snap.radius,
+                                    g_params.min_radius > 0 && g_snap.radius < g_params.min_radius - 0.5 ? " (abaixo do minimo pedido)" : "");
+    else ui::Text("Sem curvas: a estrada e reta.");
     if (g_snap.edge < 0) ui::Text("Atencao: parte da pista fica fora do mapa, perto de uma marca. Afaste a marca da borda.");
     else if (g_snap.edge < g_params.edge_margin - 0.1) ui::Text("A pista chega a %.1f m da borda do mapa, por causa de uma marca.", g_snap.edge);
     if (g_snap.side >= 1) ui::Text("Desse volume, %.0f m3 sao para nivelar a pista de lado a lado.", g_snap.side);

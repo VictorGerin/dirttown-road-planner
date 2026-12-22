@@ -20,7 +20,7 @@ static void TakeSnapshot() {
             g_snap.samples.push_back((float)s[i * 4 + 3]);
         }
     }
-    g_snap.length = r->length; g_snap.cut = r->cut; g_snap.fill = r->fill; g_snap.side = r->side; g_snap.max_grade = r->max_grade;
+    g_snap.length = r->length; g_snap.cut = r->cut; g_snap.fill = r->fill; g_snap.side = r->side; g_snap.max_grade = r->max_grade; g_snap.radius = r->radius;
     g_snap.missing = r->missing; g_snap.missing_back = r->missing_back;
     g_snap.off_mark = r->off_mark; g_snap.off_at = r->off_at;
     g_snap.short_at = -1;
