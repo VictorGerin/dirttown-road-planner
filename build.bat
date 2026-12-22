@@ -24,8 +24,6 @@ build\rp_tests.exe || exit /b 1
 cl /nologo /O2 /W3 /MT /EHsc /std:c++20 tests\test_view.cpp /Fobuild\ /Fe:build\view_tests.exe || exit /b 1
 build\view_tests.exe || exit /b 1
 
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\make_scripts.ps1 || exit /b 1
-
 if /i not "%1"=="mod" exit /b 0
 
 if not defined DTML set "DTML=%~dp0third_party\DirtTownModLoader"

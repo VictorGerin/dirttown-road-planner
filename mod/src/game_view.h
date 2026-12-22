@@ -2,7 +2,7 @@
 //
 // Both are read in place, nothing is written. The ground functions only exist for the game build they were found in
 // (game_id) and only when the code there has the bytes expected; on any other build ground::Init says no and the
-// mod falls back to the survey cart (terrain.height from Luau).
+// planner has no ground.
 #pragma once
 #include "modloader.h"
 #include "view_math.h"

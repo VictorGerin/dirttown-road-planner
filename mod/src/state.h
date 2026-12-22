@@ -8,7 +8,7 @@
 //   minimap.cpp    the mini map and the profile
 //   panel.cpp      the panel in three steps (ui.h: widgets that never leave it)
 //   keys.cpp       the keys and the tick
-//   luau_api.cpp   the functions of the survey cart's script
+//   machines.cpp   the site's machines for the mini map, read in place
 //   road_planner.cpp  DllMain
 #pragma once
 #include "paper.h"   // modloader.h + Dear ImGui (the game's 1.92.9 docking build)
@@ -43,7 +43,7 @@ struct Marks {                          // everything the player marked: one ste
     std::vector<Guide> guides;
 };
 
-struct Snapshot {                       // the last result, for the panel and Luau
+struct Snapshot {                       // the last result, for the panel
     std::vector<rp_vec2> path;
     std::vector<rp_stake> stakes;
     std::vector<float> samples;         // x, z, level (thinned)
@@ -62,17 +62,45 @@ struct Snapshot {                       // the last result, for the panel and Lu
     bool done = false;
 };
 
-struct Overview {                       // coarse height grid for the mini map
-    static const int N = 256;
-    double cx = 0, cz = 0, size = 1024;  // centre and side, metres
-    std::vector<float> h;               // N*N
+struct Overview {                       // height grid of the whole map, for the mini map
+    static const int kMaxCells = 1 << 22; // 4M points (16 MB of heights)
+    int nx = 0, nz = 0;                 // points across and down
+    double x0 = 0, z0 = 0, c = 4;       // first point's corner, point size (metres)
+    double cx = 0, cz = 0, size = 1024; // centre and the longer side, metres
+    std::vector<float> h;               // nx*nz
     std::vector<unsigned char> have;    // 1 read, 2 off the map
-    int pending = 0, rr = 0;
-    bool active = false;
+    int pending = 0, total = 0;
+    int step = 1, rr = 0;               // reading pass: every step-th point, coarse to fine; rr: cursor in it
+    bool active = false, whole = false; // whole: the game's map bounds, not a square around the player
     float lo = 0, hi = 1;
-    double cell() const { return size / N; }
-    double x_of(int i) const { return cx - size * 0.5 + (i + 0.5) * cell(); }
-    double z_of(int j) const { return cz - size * 0.5 + (j + 0.5) * cell(); }
+    double cell() const { return c; }
+    double x_of(int i) const { return x0 + (i + 0.5) * c; }
+    double z_of(int j) const { return z0 + (j + 0.5) * c; }
+    // the next point to read, coarse to fine (a 64-point lattice first, then halving); -1 when none is left
+    int Next() {
+        while (pending > 0 && step >= 1) {
+            int sx = (nx + step - 1) / step, sz = (nz + step - 1) / step;
+            while (rr < sx * sz) {
+                int k = rr++;
+                int i = (k % sx) * step, j = (k / sx) * step;
+                int q = j * nx + i;
+                if (!have[q]) return q;
+            }
+            if (step == 1) { rr = 0; return -1; }   // only points that waited are left: start over
+            step /= 2; rr = 0;
+        }
+        return -1;
+    }
+    // the best known height at (i, j): itself, else the nearest coarser lattice point read
+    bool At(int i, int j, float* out) const {
+        for (int s = 1; s <= 64; s *= 2) {
+            int q = (j / s * s) * nx + i / s * s;
+            if (have[q] == 1) { *out = h[q]; return true; }
+            if (have[q] == 2) return false;
+        }
+        return false;
+    }
+    void Put(int q, float v) { h[q] = v; have[q] = 1; pending--; lo = fminf(lo, v); hi = fmaxf(hi, v); }
 };
 
 inline std::mutex g_mx;
@@ -118,6 +146,12 @@ inline float g_zoom = 1, g_panx = 0, g_panz = 0;   // view of the mini map
 inline float g_area = 1024;
 inline bool g_show_samples = false;
 
+// the site's machines for the mini map, from the cart's script (world.machines); own lock, the script runs often
+struct Poi { std::string name; double x, z; };
+inline std::mutex g_poi_mx;
+inline std::vector<Poi> g_pois;          // shown (g_poi_mx)
+inline bool g_show_pois = true;
+
 // ------------------------------------------------------------------ the world
 // built by the tick, read by the frame, so drawing never waits for the planner
 struct WorldPlan {
@@ -144,7 +178,8 @@ inline double g_sticks_length = 0, g_sticks_cut = 0;
 // ------------------------------------------------------------------ the parts
 // planning.cpp (g_mx held)
 void StartPlan();
-void StartOverview(double cx, double cz, double size);
+void StartOverview(double cx, double cz, double size);   // a square around a point (no map bounds known)
+bool StartWholeMap(uintptr_t site);                      // the whole map from the game's bounds; false: unknown
 void PushUndo();                                  // before every change of the marks
 bool Undo();
 const char* MarkNext(double x, double z);         // the start, then the end; returns what it did
@@ -175,8 +210,8 @@ void PlantTick(uintptr_t site);
 // minimap.cpp (g_mx held)
 void DrawMiniMap(float side, bool edit);
 void DrawProfile(ImVec2 size);
-// panel.cpp, keys.cpp, luau_api.cpp
+// panel.cpp, keys.cpp, machines.cpp
 void OnFrame(uintptr_t site);
 void OnTick(uintptr_t site);
 bool AltHeld();                                   // Alt is down and the game is in front: the mouse is the panel's
-void AddLuauFunctions();
+void ReadMachines(uintptr_t site);             // main thread (ML_TICK)

@@ -1,5 +1,7 @@
 // minimap.cpp - the mini map and the profile.
 #include "state.h"
+#include <algorithm>
+#include <cmath>
 
 // the mini map: overview hillshade, samples, preview coloured by cut / fill, points.
 // edit: a click marks with the tool chosen; otherwise the left button drags the map
@@ -12,31 +14,38 @@ void DrawMiniMap(float side, bool edit) {
     dl->AddRectFilled(o, ImVec2(o.x + side, o.y + side), IM_COL32(205, 195, 150, 255));
     dl->PushClipRect(o, ImVec2(o.x + side, o.y + side), true);
 
-    // world <-> screen: the overview square fills the map at zoom 1; north (+z) up
+    // world <-> screen: the overview square fills the map at zoom 1; north up, as on the game's own map: north is -z, so +z goes down
     double view = g_ov.size / g_zoom;
     double vcx = g_ov.cx + g_panx, vcz = g_ov.cz + g_panz;
     float k = (float)(side / view);
-    auto P = [&](double x, double z) { return ImVec2(o.x + side * 0.5f + (float)(x - vcx) * k, o.y + side * 0.5f - (float)(z - vcz) * k); };
-    auto W = [&](ImVec2 s, double* x, double* z) { *x = vcx + (s.x - o.x - side * 0.5f) / k; *z = vcz - (s.y - o.y - side * 0.5f) / k; };
+    auto P = [&](double x, double z) { return ImVec2(o.x + side * 0.5f + (float)(x - vcx) * k, o.y + side * 0.5f + (float)(z - vcz) * k); };
+    auto W = [&](ImVec2 s, double* x, double* z) { *x = vcx + (s.x - o.x - side * 0.5f) / k; *z = vcz + (s.y - o.y - side * 0.5f) / k; };
 
     // hillshade of the overview
-    if (!g_ov.h.empty()) {
-        const int N = Overview::N;
+    if (!g_ov.h.empty() && g_ov.nx > 0) {
+        const int nx = g_ov.nx, nz = g_ov.nz;
         float span = g_ov.hi > g_ov.lo ? g_ov.hi - g_ov.lo : 1;
-        double c = g_ov.cell();
-        for (int j = 0; j < N; j++)
-            for (int i = 0; i < N; i++) {
-                int q = j * N + i;
-                if (g_ov.have[q] != 1) continue;                  // 2: off the map
-                float h = g_ov.h[q];
-                float hx = (i + 1 < N && g_ov.have[q + 1] == 1) ? g_ov.h[q + 1] - h : 0;
-                float hz = (j + 1 < N && g_ov.have[q + N] == 1) ? g_ov.h[q + N] - h : 0;
-                float shade = 0.75f + 0.25f * (-hx + hz) / (float)c * 4.0f;
+        // detail: every d-th point, d a power of two, so that at most ~256 squares cross the map
+        int d = 1;
+        while ((view / (g_ov.c * d)) > 256 && d < 64) d *= 2;
+        double c = g_ov.c * d;
+        // only the points on screen
+        int i0 = (int)floor((vcx - view * 0.5 - g_ov.x0) / g_ov.c), i1 = (int)ceil((vcx + view * 0.5 - g_ov.x0) / g_ov.c);
+        int j0 = (int)floor((vcz - view * 0.5 - g_ov.z0) / g_ov.c), j1 = (int)ceil((vcz + view * 0.5 - g_ov.z0) / g_ov.c);
+        i0 = (std::max)(0, i0 / d * d); j0 = (std::max)(0, j0 / d * d);
+        i1 = (std::min)(nx - 1, i1); j1 = (std::min)(nz - 1, j1);
+        for (int j = j0; j <= j1; j += d)
+            for (int i = i0; i <= i1; i += d) {
+                float h, ha, hb;
+                if (!g_ov.At(i, j, &h)) continue;                 // not read yet, or off the map
+                float hx = (i + d < nx && g_ov.At(i + d, j, &ha)) ? ha - h : 0;
+                float hz = (j + d < nz && g_ov.At(i, j + d, &hb)) ? hb - h : 0;
+                float shade = 0.75f + 0.25f * (-hx - hz) / (float)c * 4.0f;
                 shade = fminf(fmaxf(shade, 0.35f), 1.15f);
                 float e = (h - g_ov.lo) / span;
                 int r = (int)fminf(255, (95 + 120 * e) * shade), g = (int)fminf(255, (125 + 75 * e) * shade), b = (int)fminf(255, (75 + 45 * e) * shade);
-                double x = g_ov.x_of(i), z = g_ov.z_of(j);
-                ImVec2 a = P(x - c * 0.5, z + c * 0.5), bq = P(x + c * 0.5, z - c * 0.5);
+                double x = g_ov.x0 + i * g_ov.c, z = g_ov.z0 + j * g_ov.c;   // the square's corner
+                ImVec2 a = P(x, z), bq = P(x + c, z + c);
                 dl->AddRectFilled(a, ImVec2(bq.x + 1, bq.y + 1), IM_COL32(r, g, b, 255));
             }
     }
@@ -45,6 +54,26 @@ void DrawMiniMap(float side, bool edit) {
             ImVec2 s = P(g_snap.samples[i], g_snap.samples[i + 1]);
             dl->AddRectFilled(s, ImVec2(s.x + 1.5f, s.y + 1.5f), IM_COL32(60, 60, 160, 110));
         }
+
+    // the site's machines: a square and the name; the one you are in (at your place) in red
+    if (g_show_pois) {
+        std::vector<Poi> pois;
+        { std::lock_guard<std::mutex> lk(g_poi_mx); pois = g_pois; }
+        double me[3]; uintptr_t st = g_site.load();
+        bool here = ml && ml->PlayerPos && st && ml->PlayerPos(st, me) != 0;
+        const float r = 3.5f * paper::S();
+        ImVec2 mouse = ImGui::GetIO().MousePos;
+        for (const Poi& p : pois) {
+            ImVec2 c = P(p.x, p.z);
+            if (c.x < o.x || c.y < o.y || c.x > o.x + side || c.y > o.y + side) continue;
+            bool mine = here && hypot(p.x - me[0], p.z - me[2]) < 2.0;
+            ImU32 col = mine ? paper::kRed : IM_COL32(230, 160, 20, 255);
+            dl->AddRectFilled(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), col);
+            dl->AddRect(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), paper::kInk);
+            bool over = fabsf(mouse.x - c.x) < r + 2 && fabsf(mouse.y - c.y) < r + 2;
+            if (over || mine || g_zoom >= 2) dl->AddText(ImVec2(c.x + r + 2, c.y - r - 2), paper::kInk, p.name.c_str());
+        }
+    }
 
     // preview: path, coloured stake to stake by cut / fill
     const auto& st = g_snap.stakes;
@@ -130,16 +159,17 @@ void DrawMiniMap(float side, bool edit) {
         ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);   // the wheel zooms here, it does not scroll the panel
         float wheel = ImGui::GetIO().MouseWheel;
         if (wheel != 0) {                   // zoom around the cursor
-            float nz = fminf(fmaxf(g_zoom * (wheel > 0 ? 1.25f : 0.8f), 1.0f), 16.0f);
+            float most = fmaxf(16.0f, (float)(g_ov.size / (g_ov.c * 48)));   // up to ~48 ground points across
+            float nz = fminf(fmaxf(g_zoom * (wheel > 0 ? 1.25f : 0.8f), 1.0f), most);
             double nview = g_ov.size / nz;
             g_panx = (float)(x - (m.x - o.x - side * 0.5f) * nview / side - g_ov.cx);
-            g_panz = (float)(z + (m.y - o.y - side * 0.5f) * nview / side - g_ov.cz);
+            g_panz = (float)(z - (m.y - o.y - side * 0.5f) * nview / side - g_ov.cz);
             g_zoom = nz;
         }
     }
     if ((hovered && ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) || (!edit && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left))) {
         ImVec2 d = ImGui::GetIO().MouseDelta;
-        g_panx -= d.x / k; g_panz += d.y / k;
+        g_panx -= d.x / k; g_panz -= d.y / k;
     }
     dl->PopClipRect();
     dl->AddRect(o, ImVec2(o.x + side, o.y + side), paper::kRule);

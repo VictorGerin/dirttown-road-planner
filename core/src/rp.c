@@ -388,6 +388,8 @@ void rp_params_default(rp_params* p) {
     p->grade_max = 0.12;
     p->depth_max = 0.5;
     p->road_width = 6.0;
+    p->min_radius = 15.0;
+    p->spline_tol = 0.5;
     p->cell_coarse = 32.0;
     p->cell_fine = 4.0;
     p->corridor = 2.5;
@@ -1034,11 +1036,153 @@ static void smooth_path(rp_planner* pl, int iterations) {
         q[k] = pl->path[n - 1]; r[k++] = pl->path_relief[n - 1];
         free(pl->path); free(pl->path_relief);
         pl->path = q; pl->path_relief = r; pl->npath = k;
+        pl->res.path = pl->path; pl->res.path_count = pl->npath;   /* the result must not keep the freed path */
     }
 }
 
+/* ------------------------------------------------------------------ the centre line as a spline
+ * The searched path zig-zags on the jittered grid. Its control points are the few that keep it within spline_tol
+ * (Douglas-Peucker), a natural cubic spline goes through them (chord-length parameter: C2, the curvature never jumps,
+ * zero at both ends; the same curve as a chain of cubic Beziers). Where it bends tighter than min_radius the control
+ * points there are pulled toward their neighbours, and dropped as a last resort: two points are a straight line. */
+static void dp_keep(const rp_vec2* p, int i, int j, double tol, char* keep) {
+    if (j - i < 2) return;
+    double dx = p[j].x - p[i].x, dz = p[j].z - p[i].z, l = hypot(dx, dz), far = -1;
+    int at = -1;
+    for (int k = i + 1; k < j; k++) {
+        double d = l > 1e-9 ? fabs((p[k].x - p[i].x) * dz - (p[k].z - p[i].z) * dx) / l : hypot(p[k].x - p[i].x, p[k].z - p[i].z);
+        if (d > far) { far = d; at = k; }
+    }
+    if (far <= tol) return;
+    keep[at] = 1;
+    dp_keep(p, i, at, tol, keep);
+    dp_keep(p, at, j, tol, keep);
+}
+
+/* natural spline second derivatives m[] of y over t[] (n >= 2); w: 2n scratch */
+static void spline_m(const double* t, const double* y, int n, double* m, double* w) {
+    double *c = w, *r = w + n;
+    m[0] = m[n - 1] = 0;
+    if (n < 3) return;
+    c[0] = 0; r[0] = 0;
+    for (int i = 1; i < n - 1; i++) {
+        double h0 = t[i] - t[i - 1], h1 = t[i + 1] - t[i];
+        double rhs = 6 * ((y[i + 1] - y[i]) / h1 - (y[i] - y[i - 1]) / h0);
+        double den = 2 * (h0 + h1) - h0 * c[i - 1];
+        c[i] = h1 / den;
+        r[i] = (rhs - h0 * r[i - 1]) / den;
+    }
+    for (int i = n - 2; i >= 1; i--) m[i] = r[i] - c[i] * m[i + 1];
+}
+
+typedef struct { int n; double *t, *x, *z, *mx, *mz, *w; } spline;
+
+static void spline_fit(spline* s, const rp_vec2* q, int n) {
+    s->n = n;
+    s->t[0] = 0;
+    for (int i = 0; i < n; i++) { s->x[i] = q[i].x; s->z[i] = q[i].z; }
+    for (int i = 1; i < n; i++) s->t[i] = s->t[i - 1] + fmax(hypot(q[i].x - q[i - 1].x, q[i].z - q[i - 1].z), 1e-6);
+    spline_m(s->t, s->x, n, s->mx, s->w);
+    spline_m(s->t, s->z, n, s->mz, s->w);
+}
+
+/* the point at u in [0, 1] of span i; d1, d2: first and second derivatives (x, z) */
+static rp_vec2 spline_at(const spline* s, int i, double u, double* d1, double* d2) {
+    double h = s->t[i + 1] - s->t[i], A = 1 - u, B = u;
+    double xy[2][2] = { { s->x[i], s->x[i + 1] }, { s->z[i], s->z[i + 1] } }, mm[2][2] = { { s->mx[i], s->mx[i + 1] }, { s->mz[i], s->mz[i + 1] } };
+    double v[2];
+    for (int k = 0; k < 2; k++) {
+        v[k] = A * xy[k][0] + B * xy[k][1] + ((A * A * A - A) * mm[k][0] + (B * B * B - B) * mm[k][1]) * h * h / 6;
+        if (d1) d1[k] = (xy[k][1] - xy[k][0]) / h - (3 * A * A - 1) / 6 * h * mm[k][0] + (3 * B * B - 1) / 6 * h * mm[k][1];
+        if (d2) d2[k] = A * mm[k][0] + B * mm[k][1];
+    }
+    rp_vec2 p = { v[0], v[1] };
+    return p;
+}
+
+/* the tightest curvature (1/m) in span i */
+static double span_bend(const spline* s, int i) {
+    double most = 0;
+    for (int k = 0; k <= 24; k++) {
+        double d1[2], d2[2];
+        spline_at(s, i, k / 24.0, d1, d2);
+        double sp = d1[0] * d1[0] + d1[1] * d1[1];
+        if (sp < 1e-12) continue;
+        double kap = fabs(d1[0] * d2[1] - d1[1] * d2[0]) / (sp * sqrt(sp));
+        if (kap > most) most = kap;
+    }
+    return most;
+}
+
+/* 1 = pl->path is now the spline (dense), 0 = no memory (the path is left as it was) */
+static int fit_spline(rp_planner* pl) {
+    int n = pl->npath;
+    if (n < 3) return 1;
+    char* keep = (char*)calloc((size_t)n, 1);
+    rp_vec2* q = (rp_vec2*)malloc(sizeof(rp_vec2) * (size_t)n);
+    double* buf = (double*)malloc(sizeof(double) * (size_t)n * 7);
+    if (!keep || !q || !buf) { free(keep); free(q); free(buf); return 0; }
+    keep[0] = keep[n - 1] = 1;
+    dp_keep(pl->path, 0, n - 1, fmax(pl->p.spline_tol, 0.25), keep);
+    int m = 0;
+    for (int i = 0; i < n; i++) if (keep[i]) q[m++] = pl->path[i];
+    free(keep);
+    spline s = { 0, buf, buf + n, buf + 2 * n, buf + 3 * n, buf + 4 * n, buf + 5 * n };
+    const double lim = pl->p.min_radius > 0 ? 1.0 / pl->p.min_radius : 0;
+    char* bad = (char*)malloc((size_t)n);
+    if (!bad) { free(q); free(buf); return 0; }
+    for (int round = 0; lim > 0 && m > 2; round++) {
+        spline_fit(&s, q, m);
+        int any = 0, worst = -1;
+        double wk = 0;
+        memset(bad, 0, (size_t)m);
+        for (int i = 0; i + 1 < m; i++) {
+            double kap = span_bend(&s, i);
+            if (kap > lim * 1.001) { bad[i] = bad[i + 1] = 1; any = 1; }
+            if (kap > wk) { wk = kap; worst = i; }
+        }
+        if (!any) break;
+        if (round < 120) {                                /* pull the points of the tight spans toward their neighbours */
+            rp_vec2 prev = q[0];
+            for (int j = 1; j + 1 < m; j++) {
+                rp_vec2 cur = q[j];
+                if (bad[j]) { q[j].x += 0.35 * (0.5 * (prev.x + q[j + 1].x) - cur.x); q[j].z += 0.35 * (0.5 * (prev.z + q[j + 1].z) - cur.z); }
+                prev = cur;
+            }
+        } else {                                          /* still tight: drop the inner point of the worst span */
+            int j = worst + 1 < m - 1 ? worst + 1 : worst;
+            if (j <= 0 || j >= m - 1) break;
+            memmove(q + j, q + j + 1, sizeof(rp_vec2) * (size_t)(m - j - 1));
+            m--;
+            round = 100;                                  /* a few pulls more, then drop again */
+        }
+    }
+    free(bad);
+    spline_fit(&s, q, m);
+    /* the dense centre line: a point every half metre at most */
+    int total = 1;
+    for (int i = 0; i + 1 < m; i++) total += (int)ceil((s.t[i + 1] - s.t[i]) / 0.5);
+    rp_vec2* out = (rp_vec2*)malloc(sizeof(rp_vec2) * (size_t)total);
+    double* rel = (double*)calloc((size_t)total, sizeof(double));
+    if (!out || !rel) { free(out); free(rel); free(q); free(buf); return 0; }
+    int k = 0;
+    double most = 0;
+    for (int i = 0; i + 1 < m; i++) {
+        int per = (int)ceil((s.t[i + 1] - s.t[i]) / 0.5);
+        for (int j = 0; j < per; j++) out[k++] = spline_at(&s, i, (double)j / per, NULL, NULL);
+        if (m > 2) most = fmax(most, span_bend(&s, i));
+    }
+    out[k++] = q[m - 1];
+    pl->res.radius = most > 1e-9 ? 1.0 / most : 0;
+    free(q); free(buf);
+    free(pl->path); free(pl->path_relief);
+    pl->path = out; pl->path_relief = rel; pl->npath = k;
+    pl->res.path = pl->path; pl->res.path_count = pl->npath;
+    return 1;
+}
+
 static void build_stations(rp_planner* pl) {
-    smooth_path(pl, 2);
+    if (!fit_spline(pl)) smooth_path(pl, 2);
     double total = 0;
     for (int i = 0; i + 1 < pl->npath; i++) total += hypot(pl->path[i + 1].x - pl->path[i].x, pl->path[i + 1].z - pl->path[i].z);
     double sp = pl->p.station_spacing > 0.5 ? pl->p.station_spacing : 0.5;
@@ -1546,6 +1690,7 @@ static void route_join(rp_route* r) {
         o->length += q->length; o->cut += q->cut; o->fill += q->fill; o->side += q->side; o->cost += q->cost;
         o->samples += q->samples; o->reexpansions += q->reexpansions;
         if (q->max_grade > o->max_grade) o->max_grade = q->max_grade;
+        if (q->radius > 0 && (o->radius <= 0 || q->radius < o->radius)) o->radius = q->radius;
         if (i == 0) { o->levels = q->levels; memcpy(o->level, q->level, sizeof o->level); }
     }
 }

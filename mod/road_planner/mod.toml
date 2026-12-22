@@ -1,8 +1,7 @@
 # Road Planner: plans a road between two points and stakes it out.
 # Installed as Dirt Town\mods\road_planner\ (this file + road_planner.dll).
-# On game builds 8bc760ee0dcf and 25c710534b58 it reads the ground and draws the stakes by itself. On another build, and for the
-# automatic earthwork (build road), it needs "extended luau = true" in mod_configs\mod_loader.ini and a machine
-# that runs scripts/road_planner.luau (see docs/instalacao.md).
+# Only the DLL: it reads the ground, the machines and draws the stakes by itself, on the game builds it knows
+# (8bc760ee0dcf, 25c710534b58). No script and no machine are needed.
 name = "Road Planner"
 version = "0.1.1-alpha"
 author = "VictorGerin"
@@ -55,8 +54,3 @@ help = "Remove a sugestao mais proxima de voce."
 name = "plan"
 default = "Ctrl+L"
 help = "Calcula o tracado com os pesos do painel."
-
-[[setting]]
-name = "build road"
-default = "Ctrl+U"
-help = "Liga e desliga a terraplenagem automatica ao longo das estacas (so no jogo do host)."

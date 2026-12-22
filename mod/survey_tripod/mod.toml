@@ -1,9 +1,0 @@
-format = 2
-id = "rp_survey_tripod"
-name = "Road Planner - Tripe de topografia"
-author = "VictorGerin"
-version = 1
-
-[[item]]
-id = "rp_survey_tripod"
-file = "rp_survey_tripod.toml"

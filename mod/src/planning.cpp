@@ -1,5 +1,7 @@
 // planning.cpp - the marks, the planner and the thread that runs its heavy steps.
 #include "state.h"
+#include "game_view.h"
+#include <cmath>
 #include <algorithm>
 
 static void TakeSnapshot() {
@@ -58,14 +60,31 @@ void StartPlan() {
     g_cv.notify_all();
 }
 
-void StartOverview(double cx, double cz, double size) {
-    g_ov.cx = cx; g_ov.cz = cz; g_ov.size = size;
-    g_ov.h.assign(Overview::N * Overview::N, 0.0f);
-    g_ov.have.assign(Overview::N * Overview::N, 0);
-    g_ov.pending = Overview::N * Overview::N;
-    g_ov.rr = 0;
-    g_ov.active = true;
+// a grid over x0..x1, z0..z1 at the finest point size (a power of two of `fine`) that fits Overview::kMaxCells
+static void StartGrid(double x0, double z0, double x1, double z1, double fine, bool whole) {
+    double w = fmax(x1 - x0, fine), d = fmax(z1 - z0, fine), c = fine;
+    while ((w / c + 1) * (d / c + 1) > Overview::kMaxCells) c *= 2;
+    g_ov.nx = (int)ceil(w / c); g_ov.nz = (int)ceil(d / c);
+    g_ov.x0 = x0; g_ov.z0 = z0; g_ov.c = c;
+    g_ov.cx = x0 + g_ov.nx * c * 0.5; g_ov.cz = z0 + g_ov.nz * c * 0.5;
+    g_ov.size = fmax(g_ov.nx, g_ov.nz) * c;
+    g_ov.total = g_ov.pending = g_ov.nx * g_ov.nz;
+    g_ov.h.assign(g_ov.total, 0.0f);
+    g_ov.have.assign(g_ov.total, 0);
+    g_ov.step = 64; g_ov.rr = 0;
+    g_ov.active = true; g_ov.whole = whole;
     g_ov.lo = 1e9f; g_ov.hi = -1e9f;
+}
+
+void StartOverview(double cx, double cz, double size) {
+    StartGrid(cx - size * 0.5, cz - size * 0.5, cx + size * 0.5, cz + size * 0.5, size / 256, false);
+}
+
+bool StartWholeMap(uintptr_t site) {
+    double a[4], cell;
+    if (!site || !ground::Area(site, a, &cell) || cell <= 0 || a[2] <= a[0] || a[3] <= a[1]) return false;
+    StartGrid(a[0], a[1], a[2], a[3], cell, true);
+    return true;
 }
 
 // ------------------------------------------------------------------ marks
@@ -150,7 +169,7 @@ void Worker() {
         if (g_io == 1) { SaveProject(); g_io = 0; }
         if (g_io == 2) { LoadProject(); g_io = 0; }
         if (!g_rt || rp_route_status(g_rt) != RP_READY) continue;
-        rp_route_step(g_rt);             // holds the lock: Luau calls use try_lock and skip a tick
+        rp_route_step(g_rt);             // holds the lock
         TakeSnapshot();
         snprintf(g_status, sizeof g_status, "%s", rp_route_text(g_rt));
         g_progress = (float)rp_route_progress(g_rt);

@@ -51,6 +51,9 @@ typedef struct rp_params {
     double depth_max;     /* metres of cut or fill at a stake: deeper is avoided, not forbidden; 0 = only the
                              volume counts. Used by rp_route only                  */
     double road_width;    /* metres                                               */
+    double min_radius;    /* metres: the centre line is a natural cubic spline (C2: no jump in curvature) and no curve
+                             of it is tighter than this; 0 = spline with no limit (default 25)            */
+    double spline_tol;    /* metres the spline's control points may leave the searched path (default 2)   */
 
     /* --- multi-resolution sampling --- */
     double cell_coarse;   /* metres, level 0 grid                                 */
@@ -145,6 +148,7 @@ typedef struct {
     double fill;          /* m3 */
     double side;          /* m3 of cut + fill (in both of the above) only to level the road across its width */
     double max_grade;     /* fraction, of the designed grade line */
+    double radius;        /* metres: the tightest curve of the centre line (0 = straight) */
     double missing;       /* m3: the most dirt missing at any point when working from the start (rp_route) */
     double missing_back;  /* the same when the road is built from the end to the start (its own best grade) */
     double off_mark;      /* metres: the worst difference between the road and the height wanted at the start, a

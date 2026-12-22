@@ -89,6 +89,7 @@ int main(void) {
     CHECK(r->cut + r->fill < 1.0, "plano: sem terraplenagem (%.2f m3)", r->cut + r->fill);
     CHECK(r->stake_count >= (int)(straight / p.station_spacing), "plano: %d estacas", r->stake_count);
     CHECK(fabs(r->stakes[0].x - a.x) < 1e-6 && fabs(r->stakes[r->stake_count - 1].x - b.x) < 1e-6, "plano: estacas comecam em A e terminam em B");
+    CHECK(r->radius == 0 || r->radius >= p.min_radius * 0.99, "plano: raio minimo %.1f m (limite %.0f)", r->radius, p.min_radius);
     double len1 = r->length;
     rp_destroy(pl);
 
@@ -288,6 +289,7 @@ int main(void) {
         rp_params q; rp_params_default(&q);
         q.grade_max = 0.03; q.grade_ideal = 0.02;
         q.patch_points = q.check_rounds = q.ground_step = 0;   /* this rule alone */
+        q.min_radius = 0;   /* a zig-zag needs hairpins tighter than any minimum radius */
         rp_route* r = run_route(&q, A, B, NULL, 0, slope6);
         const rp_result* x = rp_route_result(r);
         double worst = 0, end = fabs(x->stakes[x->stake_count - 1].grade - x->stakes[x->stake_count - 1].terrain);

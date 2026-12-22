@@ -91,10 +91,12 @@ static void StepMark(const double* me) {
 
     static bool map = false;
     if (ui::Fold("Opcoes do mapa", "map", &map)) {
-        ui::Slider("##area", "Area do mapa (m)", &g_area, 256, 2048, "%.0f");
-        static const char* const b[] = { "Ler em volta de mim", "Centralizar" };
+        if (!g_ov.whole) ui::Slider("##area", "Area do mapa (m)", &g_area, 256, 2048, "%.0f");
+        else ui::Text("Mapa inteiro: %.0f x %.0f m, ponto de %.2f m", g_ov.nx * g_ov.c, g_ov.nz * g_ov.c, g_ov.c);
+        ImGui::Checkbox("Mostrar as maquinas no mapa", &g_show_pois);
+        static const char* const b[] = { "Ler o mapa de novo", "Centralizar" };
         int k = ui::Grid(b);
-        if (k == 0 && me) StartOverview(me[0], me[2], g_area);
+        if (k == 0 && !StartWholeMap(g_site.load()) && me) StartOverview(me[0], me[2], g_area);
         if (k >= 0) { g_zoom = 1; g_panx = g_panz = 0; }
         paper::Note("Roda do mouse: zoom. Botao do meio: arrasta o mapa.");
     }
@@ -204,6 +206,7 @@ static void StepAdjust() {
     static const char* const bends[] = { "Livres", "Normais", "Suaves" };
     static const double bend[] = { 0.5, 1.5, 4 };
     Choice("Curvas (suaves pedem mais terra)", bends, bend, &q.w_curve);
+    Measure("##mr", "Raio minimo de curva (m)", &q.min_radius, 1, 0, 200, "%.0f");
     static const char* const rocks[] = { "Tanto faz", "Evitar", "Fugir" };
     static const double rock[] = { 0, 0.5, 2 };
     Choice("Rocha e lama", rocks, rock, &q.w_soil);
@@ -356,13 +359,18 @@ void OnFrame(uintptr_t site) {
         double me[3];
         uintptr_t st = g_site.load();
         bool here = st && ml->PlayerPos(st, me) != 0;
-        if (!g_ov.active && here) StartOverview(me[0], me[2], g_area);   // first time: read around the player
+        // the whole map when the game says where it ends (a new site reads it again); else a square around the player
+        static uintptr_t ov_site = 0;
+        if (st && (!g_ov.active || ov_site != st)) {
+            if (StartWholeMap(st)) ov_site = st;
+            else if (here && !g_ov.active) { StartOverview(me[0], me[2], g_area); ov_site = st; }
+        }
 
         float full = ui::Avail(), side = std::floor(fminf(full, fmaxf(ImGui::GetWindowHeight() * 0.5f, 220 * S)));
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::floor((full - side) * 0.5f));
         DrawMiniMap(side, g_step == S_MARK);
         if (g_ov.active && g_ov.pending > 0)
-            ui::Text("Lendo o relevo: %d %%", (int)(100 - 100.0 * g_ov.pending / (Overview::N * Overview::N)));
+            ui::Text("Lendo o relevo: %d %% (%.2f m)", (int)(100 - 100.0 * g_ov.pending / (std::max)(1, g_ov.total)), g_ov.c);
 
         if (g_step == S_MARK) StepMark(here ? me : nullptr);
         else if (g_step == S_ADJUST) StepAdjust();

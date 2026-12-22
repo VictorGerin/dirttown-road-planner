@@ -99,7 +99,7 @@ bool Area(uintptr_t site, double out[4], double* size) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-// names other than dirt and mud are guesses (the same table as in road_planner.luau); the log says what the map has
+// names other than dirt and mud are guesses; the log says what the map has
 static double FactorOf(const char* n) {
     static const struct { const char* name; double f; } T[] = {
         { "dirt", 1.0 }, { "gravel", 0.8 }, { "sand", 1.2 }, { "clay", 1.4 }, { "mud", 2.5 }, { "rock", 3.0 }, { "stone", 3.0 },
